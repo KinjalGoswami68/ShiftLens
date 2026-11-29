@@ -5,13 +5,15 @@ import { useEffect, useState } from "react";
 //   #/health          bot health    #/setup          register + first answer
 //   #/try             try without code (no key needed)
 //   #/admin           owner admin page (ADMIN_TOKEN; not in the nav)
+//   #/account         sign in with GitHub, your bots (phase 18)
 export type Route =
   | { name: "incidents" }
   | { name: "incident"; id: string }
   | { name: "health" }
   | { name: "setup" }
   | { name: "try" }
-  | { name: "admin" };
+  | { name: "admin" }
+  | { name: "account" };
 
 export function parse(hash: string): Route {
   const p = hash.replace(/^#/, "").replace(/\/+$/, "") || "/";
@@ -21,6 +23,7 @@ export function parse(hash: string): Route {
   if (p === "/setup") return { name: "setup" };
   if (p === "/try") return { name: "try" };
   if (p === "/admin") return { name: "admin" };
+  if (p === "/account") return { name: "account" };
   return { name: "incidents" };
 }
 

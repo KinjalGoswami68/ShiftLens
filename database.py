@@ -7,6 +7,7 @@ import re
 import secrets
 import time
 import tempfile
+import uuid
 from contextlib import contextmanager
 
 from dotenv import load_dotenv
@@ -62,6 +63,11 @@ def ssl_settings():
     These override any sslmode inside DATABASE_URL.
     """
     global _ca_path_cache
+    # A throwaway Postgres on this machine (the isolation tests, locally and in CI) has no TLS.
+    # Only for localhost: Supabase is never reached this way.
+    from urllib.parse import urlparse
+    if (urlparse(os.environ.get("DATABASE_URL", "")).hostname or "") in ("localhost", "127.0.0.1"):
+        return {"sslmode": "disable"}
     path = os.environ.get("DATABASE_CA_CERT_FILE", "").strip()
     pem  = os.environ.get("DATABASE_CA_CERT", "").strip()
     if not path and pem:
@@ -94,10 +100,35 @@ def _connect_with_retry(timeout):
             time.sleep(CONNECT_RETRY_DELAY)
 
 
+# Requests on behalf of one signed-in user or one bot key run as this role (phase 18): it has no
+# BYPASSRLS, so the row-level rules of migration 9 limit every query to that user's bots (or that
+# one bot), on top of the ownership checks in the code. Background jobs, which work across bots,
+# keep running as the connecting role.
+APP_ROLE = "shiftlens_app"
+
+
+def _apply_scope(conn, scope):
+    """scope = ("user", uuid) or ("bot", company_id). Transaction-local: SET LOCAL and
+    set_config(..., true) end with the transaction, so this works through the session pooler
+    and in transaction mode alike."""
+    kind, value = scope
+    cursor = conn.cursor()
+    if kind == "user":
+        cursor.execute("SELECT set_config('shiftlens.user_id', %s, true), set_config('shiftlens.company_id', '', true)",
+                       (str(uuid.UUID(str(value))),))
+    elif kind == "bot":
+        cursor.execute("SELECT set_config('shiftlens.company_id', %s, true), set_config('shiftlens.user_id', '', true)",
+                       (str(int(value)),))
+    else:
+        raise ValueError(f"unknown scope {kind!r}")
+    cursor.execute(f"SET LOCAL ROLE {APP_ROLE}")
+
+
 @contextmanager
-def connection(timeout=CONNECT_TIMEOUT):
+def connection(timeout=CONNECT_TIMEOUT, scope=None):
     """
     One connection for one unit of work (normally: one HTTP request).
+    With `scope`, the block runs as APP_ROLE limited to that user or bot (see _apply_scope).
 
         with connection() as conn:
             company = get_company_by_api_key(conn, key)
@@ -115,6 +146,8 @@ def connection(timeout=CONNECT_TIMEOUT):
     """
     conn = _connect_with_retry(timeout)
     try:
+        if scope is not None:
+            _apply_scope(conn, scope)
         yield conn
         conn.commit()
     except BaseException:
@@ -243,7 +276,7 @@ def create_tables(timeout=CONNECT_TIMEOUT):
 # Every table in the public schema; each must have RLS on (CLAUDE.md).
 RLS_TABLES = ("companies", "outputs", "alerts", "schema_migrations", "investigations", "incidents", "llm_usage",
               "bot_settings", "digests", "baseline_reviews",
-              "munito_state", "munito_usage", "munito_topics", "weekly_reports")
+              "munito_state", "munito_usage", "munito_topics", "weekly_reports", "account_events")
 
 MIGRATION_LOCK_ID = 727274   # arbitrary constant for pg_advisory_xact_lock
 
@@ -431,6 +464,86 @@ MIGRATIONS = [
            )""",
         "ALTER TABLE weekly_reports ENABLE ROW LEVEL SECURITY",
     ]),
+    # Reversible: scripts/migration_9_down.py undoes every statement (back up first:
+    # scripts/backup_db.py). Statements use current_schema(), so a scratch-schema test run
+    # (PGOPTIONS="-c search_path=<schema>") never touches public.
+    (9, "m18: bot owners, account events, app role with row-level rules, no table rights for anon/authenticated", [
+        "ALTER TABLE companies ADD COLUMN IF NOT EXISTS owner_id UUID",
+        "CREATE INDEX IF NOT EXISTS companies_owner_idx ON companies (owner_id)",
+        """CREATE TABLE IF NOT EXISTS account_events (
+               id         BIGSERIAL   PRIMARY KEY,
+               user_id    UUID        NOT NULL,
+               company_id INTEGER,              -- no foreign key: the event outlives a deleted bot
+               action     TEXT        NOT NULL,
+               detail     JSONB,
+               created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+           )""",
+        "CREATE INDEX IF NOT EXISTS account_events_user_idx ON account_events (user_id, created_at)",
+        "ALTER TABLE account_events ENABLE ROW LEVEL SECURITY",
+        # Supabase's public API roles: no table, sequence or function rights at all (RLS already
+        # hid every row, but the grants included TRUNCATE, which RLS does not cover). Also for
+        # tables created later. A plain Postgres (tests) has no such roles: skipped.
+        """DO $mig$
+           DECLARE r text; s text := current_schema();
+           BEGIN
+             FOREACH r IN ARRAY ARRAY['anon', 'authenticated'] LOOP
+               IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN
+                 EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA %I FROM %I', s, r);
+                 EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA %I FROM %I', s, r);
+                 EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA %I FROM %I', s, r);
+                 EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I REVOKE ALL ON TABLES FROM %I', s, r);
+                 EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I REVOKE ALL ON SEQUENCES FROM %I', s, r);
+                 EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I REVOKE ALL ON FUNCTIONS FROM %I', s, r);
+               END IF;
+             END LOOP;
+           END $mig$""",
+        # The app role used for requests on behalf of a user or a bot key (database.APP_ROLE).
+        """DO $mig$
+           DECLARE s text := current_schema(); t text;
+           BEGIN
+             IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'shiftlens_app') THEN
+               CREATE ROLE shiftlens_app NOLOGIN NOINHERIT NOBYPASSRLS;
+             END IF;
+             EXECUTE format('GRANT shiftlens_app TO %I WITH INHERIT FALSE, SET TRUE', current_user);
+             EXECUTE format('GRANT USAGE ON SCHEMA %I TO shiftlens_app', s);
+             EXECUTE format('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA %I TO shiftlens_app', s);
+             -- companies: its own rows; may change the key and learning columns, never the owner
+             EXECUTE format('GRANT SELECT, DELETE ON %I.companies TO shiftlens_app', s);
+             EXECUTE format('GRANT UPDATE (api_key_hash, api_key_prefix, learning_state, ready_at, anchor_ids, '
+                            'threshold, threshold_low, threshold_high, state_checked_at) ON %I.companies TO shiftlens_app', s);
+             EXECUTE format('DROP POLICY IF EXISTS shiftlens_app_rows ON %I.companies', s);
+             EXECUTE format('CREATE POLICY shiftlens_app_rows ON %I.companies FOR ALL TO shiftlens_app USING ('
+                            'id = nullif(current_setting(%L, true), %L)::int '
+                            'OR owner_id = nullif(current_setting(%L, true), %L)::uuid)',
+                            s, 'shiftlens.company_id', '', 'shiftlens.user_id', '');
+             -- everything that belongs to a bot: only rows of the companies visible above
+             FOREACH t IN ARRAY ARRAY['outputs', 'alerts', 'incidents', 'investigations', 'bot_settings',
+                                      'digests', 'baseline_reviews', 'munito_topics', 'weekly_reports'] LOOP
+               EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON %I.%I TO shiftlens_app', s, t);
+               EXECUTE format('DROP POLICY IF EXISTS shiftlens_app_rows ON %I.%I', s, t);
+               EXECUTE format('CREATE POLICY shiftlens_app_rows ON %I.%I FOR ALL TO shiftlens_app '
+                              'USING (company_id IN (SELECT id FROM %I.companies)) '
+                              'WITH CHECK (company_id IN (SELECT id FROM %I.companies))', s, t, s, s);
+             END LOOP;
+             -- counts only (no text); the daily Groq caps add up every bot's rows, so reading and
+             -- counting cover all rows, while deleting is limited to the visible bots (bot deletion)
+             EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON %I.llm_usage TO shiftlens_app', s);
+             EXECUTE format('DROP POLICY IF EXISTS shiftlens_app_rows ON %I.llm_usage', s);
+             EXECUTE format('DROP POLICY IF EXISTS shiftlens_app_delete ON %I.llm_usage', s);
+             EXECUTE format('CREATE POLICY shiftlens_app_rows ON %I.llm_usage FOR SELECT TO shiftlens_app USING (true)', s);
+             EXECUTE format('CREATE POLICY shiftlens_app_insert ON %I.llm_usage FOR INSERT TO shiftlens_app WITH CHECK (true)', s);
+             EXECUTE format('CREATE POLICY shiftlens_app_update ON %I.llm_usage FOR UPDATE TO shiftlens_app USING (true) WITH CHECK (true)', s);
+             EXECUTE format('CREATE POLICY shiftlens_app_delete ON %I.llm_usage FOR DELETE TO shiftlens_app '
+                            'USING (company_id IN (SELECT id FROM %I.companies))', s, s);
+             -- the signed-in user's own account events
+             EXECUTE format('GRANT SELECT, INSERT ON %I.account_events TO shiftlens_app', s);
+             EXECUTE format('DROP POLICY IF EXISTS shiftlens_app_rows ON %I.account_events', s);
+             EXECUTE format('CREATE POLICY shiftlens_app_rows ON %I.account_events FOR ALL TO shiftlens_app '
+                            'USING (user_id = nullif(current_setting(%L, true), %L)::uuid) '
+                            'WITH CHECK (user_id = nullif(current_setting(%L, true), %L)::uuid)',
+                            s, 'shiftlens.user_id', '', 'shiftlens.user_id', '');
+           END $mig$""",
+    ]),
 ]
 
 
@@ -472,19 +585,29 @@ def llm_usage_today(conn, model=None, kind=None, company_id=None):
     return {"units": int(u), "requests": int(r), "tokens": int(t)}
 
 
+def _webhook_context(company_id):
+    return f"bot_settings.slack_webhook:{int(company_id)}"
+
+
 def set_slack_webhook(conn, company_id, url):
-    """A bot's own Slack webhook (None removes it). Never returned by the API or logged."""
+    """A bot's own Slack webhook (None removes it), stored encrypted (secretbox; needs
+    SHIFTLENS_DATA_KEY). Never returned by the API or logged."""
+    import secretbox
+    stored = secretbox.encrypt(url, _webhook_context(company_id)) if url else None
     cursor = conn.cursor()
     cursor.execute("""INSERT INTO bot_settings (company_id, slack_webhook, updated_at) VALUES (%s, %s, now())
                       ON CONFLICT (company_id) DO UPDATE SET slack_webhook = EXCLUDED.slack_webhook, updated_at = now()""",
-                   (int(company_id), url))
+                   (int(company_id), stored))
 
 
 def get_slack_webhook(conn, company_id):
     cursor = conn.cursor()
     cursor.execute("SELECT slack_webhook FROM bot_settings WHERE company_id = %s", (int(company_id),))
     row = cursor.fetchone()
-    return row[0] if row else None
+    if not row or not row[0]:
+        return None
+    import secretbox
+    return secretbox.decrypt(row[0], _webhook_context(company_id))
 
 
 def rows_for_review(conn, ids):
@@ -605,7 +728,7 @@ def register_company(conn, company_name):
     Register a new company. The API key is returned once and only its hash and
     a 6-character prefix are stored, so it cannot be recovered later.
     """
-    api_key = "sk-" + secrets.token_hex(16)
+    api_key = new_api_key()
 
     cursor = conn.cursor()
     cursor.execute("""
@@ -674,8 +797,84 @@ def delete_company(conn, company_id):
         cursor.execute(f"DELETE FROM {table} WHERE company_id = %s", (int(company_id),))
         counts[table] = cursor.rowcount
     cursor.execute("DELETE FROM companies WHERE id = %s", (int(company_id),))
-    counts["companies"] = cursor.rowcount
+    counts["companies"] = cursor.rowcount   # munito_topics and weekly_reports go with it (ON DELETE CASCADE)
     return counts
+
+
+# ---- accounts (phase 18) ---------------------------------------------------------------------
+# Ownership: companies.owner_id is the Supabase Auth user id. The functions below that take a
+# user id only touch that user's bots; the routes also run them under the user's scope
+# (connection(scope=("user", id))), so the row-level rules apply as a second check.
+
+def bots_for_user(conn, user_id):
+    """[{id, name, state, key_prefix, key_active, created_at, open_incidents}] for this user."""
+    cursor = conn.cursor()
+    cursor.execute("""
+        SELECT c.id, c.company_name, coalesce(c.learning_state, 'learning'), c.api_key_prefix,
+               c.api_key_hash IS NOT NULL, c.created_at,
+               (SELECT count(*) FROM incidents i WHERE i.company_id = c.id AND i.status <> 'resolved')
+        FROM companies c WHERE c.owner_id = %s ORDER BY c.id""", (str(user_id),))
+    keys = ("id", "name", "state", "key_prefix", "key_active", "created_at", "open_incidents")
+    return [dict(zip(keys, r)) for r in cursor.fetchall()]
+
+
+def owned_bot(conn, user_id, bot_id):
+    """{id, company_name} if this user owns this bot, else None (same answer for a bot that does
+    not exist and one that belongs to someone else)."""
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, company_name FROM companies WHERE id = %s AND owner_id = %s",
+                   (int(bot_id), str(user_id)))
+    row = cursor.fetchone()
+    return {"id": row[0], "company_name": row[1]} if row else None
+
+
+def claim_bot(conn, user_id, api_key):
+    """Give the bot behind `api_key` to this user, if it has no owner yet.
+    Returns ("claimed" | "already_yours" | "not_found", bot or None). A key of a bot that belongs
+    to someone else answers "not_found" too, so a key cannot be used to learn who owns what.
+    Runs as the connecting role: the user cannot see an unowned bot under their own scope."""
+    if not api_key or not api_key.strip():
+        return "not_found", None
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, company_name, owner_id FROM companies WHERE api_key_hash = %s FOR UPDATE",
+                   (hash_api_key(api_key),))
+    row = cursor.fetchone()
+    if not row:
+        return "not_found", None
+    bot = {"id": row[0], "company_name": row[1]}
+    if row[2] is not None:
+        return ("already_yours", bot) if str(row[2]) == str(user_id) else ("not_found", None)
+    cursor.execute("UPDATE companies SET owner_id = %s WHERE id = %s AND owner_id IS NULL", (str(user_id), row[0]))
+    return "claimed", bot
+
+
+def set_bot_key(conn, bot_id, api_key):
+    """Replace a bot's key hash (rotate), or remove it with api_key=None (revoke: the SDK's key
+    stops working at once; the bot and its data stay, reachable from the owner's account)."""
+    cursor = conn.cursor()
+    cursor.execute("UPDATE companies SET api_key_hash = %s, api_key_prefix = %s WHERE id = %s",
+                   (hash_api_key(api_key) if api_key else None, api_key[:6] if api_key else None, int(bot_id)))
+    return cursor.rowcount
+
+
+def new_api_key():
+    return "sk-" + secrets.token_hex(16)
+
+
+def add_account_event(conn, user_id, action, company_id=None, detail=None):
+    """One line of the user's own activity log (sign-in, claim, key rotated or revoked, deletion).
+    No answer text, no keys, no webhooks: only the action, the bot id and small counts."""
+    cursor = conn.cursor()
+    cursor.execute("INSERT INTO account_events (user_id, company_id, action, detail) VALUES (%s, %s, %s, %s)",
+                   (str(user_id), None if company_id is None else int(company_id), action,
+                    None if detail is None else json.dumps(detail)))
+
+
+def list_account_events(conn, user_id, limit=100):
+    cursor = conn.cursor()
+    cursor.execute("""SELECT action, company_id, detail, created_at FROM account_events
+                      WHERE user_id = %s ORDER BY id DESC LIMIT %s""", (str(user_id), int(limit)))
+    return [{"action": r[0], "bot_id": r[1], "detail": r[2], "at": r[3]} for r in cursor.fetchall()]
 
 
 def _vec(v):

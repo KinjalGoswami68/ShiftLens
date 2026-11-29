@@ -750,5 +750,10 @@ def run_investigation(company_id, company_name, send_slack=None, chat=groq_chat,
     except Exception as e:
         with database.connection() as conn:
             database.finish_investigation(conn, inv_id, "failed", fallback_reason=f"{type(e).__name__}: {str(e)[:200]}")
-        print(f"Investigation #{inv_id} FAILED: {type(e).__name__}: {str(e)[:200]}", flush=True)
+        # class and location only: the message can quote model output or answer text (phase 18)
+        tb = e.__traceback__
+        while tb is not None and tb.tb_next is not None:
+            tb = tb.tb_next
+        where = f"{tb.tb_frame.f_code.co_filename.replace(chr(92), '/').rsplit('/', 1)[-1]}:{tb.tb_lineno}" if tb else "?"
+        print(f"Investigation #{inv_id} FAILED: {type(e).__name__} at {where}", flush=True)
         raise

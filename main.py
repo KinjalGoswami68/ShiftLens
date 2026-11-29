@@ -85,8 +85,17 @@ from database import (
     get_company_alerts,
     get_recent_scores,
     get_company_stats,
+    bots_for_user,
+    owned_bot,
+    claim_bot,
+    set_bot_key,
+    new_api_key,
+    add_account_event,
+    list_account_events,
 )
 from alerts import send_slack_text
+import auth
+import secretbox
 import incidents
 import demo_feed
 from investigation import run_investigation, check_version_group
@@ -695,27 +704,13 @@ def _company_or_401(conn, x_api_key):
     return company
 
 
-# Valid keys seen recently, keyed by SHA-256 of the key (the raw key is not
-# kept). Lets /ingest check the key before spending ~2 s of CPU on embedding,
-# without an extra DB connection for a key that was valid a moment ago.
-AUTH_CACHE_SECONDS = 300
-_auth_cache      = {}   # sha256 hex -> (company dict, monotonic expiry)
-_auth_cache_lock = threading.Lock()
-
-
 def _authenticate(x_api_key):
-    """Company for this key, from the cache or one short DB connection; else 401."""
-    digest = hashlib.sha256(x_api_key.encode()).hexdigest()
-    now    = time.monotonic()
-    with _auth_cache_lock:
-        hit = _auth_cache.get(digest)
-        if hit and hit[1] > now:
-            return hit[0]
+    """Company for this key (one short DB connection, no cache: a rotated or revoked key stops
+    working at once); else 401. `_scope` makes the key routes' reads run as the app role limited
+    to this one bot (database.connection(scope=...))."""
     with connection() as conn:
         company = _company_or_401(conn, x_api_key)
-    with _auth_cache_lock:
-        _auth_cache[digest] = (company, now + AUTH_CACHE_SECONDS)
-    return company
+    return {**company, "_scope": ("bot", company["id"])}
 
 
 # One DB connection per request: opened by `with connection()`, shared by
@@ -1078,8 +1073,6 @@ def delete_my_company(x_api_key: Optional[str] = Header(None)):
         company = _company_or_401(conn, x_api_key)
         counts  = delete_company(conn, company["id"])
     _cache.pop(company["id"], None)
-    with _auth_cache_lock:
-        _auth_cache.pop(hashlib.sha256(x_api_key.encode()).hexdigest(), None)
     return {"deleted": company["company_name"], "company_id": company["id"], "rows": counts}
 
 
@@ -1147,7 +1140,7 @@ def _learning_view(learning):
 
 
 def _bot_health_for(company):
-    with connection() as conn:
+    with connection(scope=company.get("_scope")) as conn:
         learning = get_learning(conn, company["id"]) or {}
         counts = bot_counts(conn, company["id"])
         review_body = get_baseline_review(conn, company["id"])
@@ -1159,7 +1152,7 @@ def _bot_health_for(company):
 
 
 def _incidents_for(company, limit):
-    with connection() as conn:
+    with connection(scope=company.get("_scope")) as conn:
         rows = list_incidents(conn, company["id"], limit=max(1, min(limit, 200)))
     for r in rows:
         r["severity_label"] = SEV_LABEL[r["severity"]]
@@ -1167,7 +1160,7 @@ def _incidents_for(company, limit):
 
 
 def _incident_detail_for(company, incident_id):
-    with connection() as conn:
+    with connection(scope=company.get("_scope")) as conn:
         inc = get_incident(conn, company["id"], incident_id)
         if not inc:
             raise HTTPException(status_code=404, detail="Incident not found")
@@ -1208,16 +1201,21 @@ def bot_slack(data: SlackBody, x_api_key: Optional[str] = Header(None)):
     """Connect (test message first) or remove this bot's own Slack webhook. The URL is never
     returned or logged; the answer only says whether one is connected and its last 4 characters."""
     _require_api_key(x_api_key)
-    company = _authenticate(x_api_key)
-    url = (data.webhook or "").strip() or None
+    return _set_slack_for(_authenticate(x_api_key), data.webhook)
+
+
+def _set_slack_for(company, webhook):
+    url = (webhook or "").strip() or None
     if url:
         from alerts import SLACK_WEBHOOK_RE
         if not SLACK_WEBHOOK_RE.match(url):
             raise HTTPException(status_code=400, detail="That is not a Slack incoming-webhook URL (https://hooks.slack.com/services/...).")
+        if not secretbox.available():   # webhooks are stored encrypted only
+            raise HTTPException(status_code=503, detail="Connecting Slack is not available on this server yet.")
         if not send_slack_text(f"*ShiftLens is connected for {company['company_name']}.* Incidents, investigation notes "
                                "and the daily digest for this bot will be posted here.", webhook=url):
             raise HTTPException(status_code=400, detail="Slack did not accept a test message on that webhook.")
-    with connection() as conn:
+    with connection(scope=company.get("_scope")) as conn:
         set_slack_webhook(conn, company["id"], url)
     _webhooks.pop(company["id"], None)
     return {"connected": bool(url), "ends_with": url[-4:] if url else None}
@@ -1280,8 +1278,11 @@ def _demo_cached(key, fn):
 def bot_digests(x_api_key: Optional[str] = Header(None), limit: int = 7):
     """The bot's daily digests, newest first."""
     _require_api_key(x_api_key)
-    company = _authenticate(x_api_key)
-    with connection() as conn:
+    return _digests_for(_authenticate(x_api_key), limit)
+
+
+def _digests_for(company, limit):
+    with connection(scope=company.get("_scope")) as conn:
         return {"company": company["company_name"], "digests": list_digests(conn, company["id"], max(1, min(limit, 30)))}
 
 
@@ -1314,7 +1315,7 @@ class AskBody(BaseModel):
 
 
 def _ask(company, incident_id, question):
-    with connection() as conn:
+    with connection(scope=company.get("_scope")) as conn:
         inc = get_incident(conn, company["id"], incident_id)
         if not inc:
             raise HTTPException(status_code=404, detail="Incident not found")
@@ -1347,7 +1348,7 @@ def _ask(company, incident_id, question):
     except ask_agent.Unavailable as e:
         out, error = None, e
     calls = _inv.usage_take()
-    with connection() as conn:
+    with connection(scope=company.get("_scope")) as conn:
         record_llm_usage(conn, budget.ASK_MODEL, "question", company["id"], units=1 if out else 0,
                          requests=len(calls), tokens=sum(t for _, t in calls))
         left_here = budget.QUESTIONS_PER_COMPANY_DAY - llm_usage_today(conn, kind="question", company_id=company["id"])["units"]
@@ -1446,3 +1447,228 @@ def admin_munito_clear_stop(request: Request, x_admin_token: Optional[str] = Hea
     with connection() as conn:
         munito.clear_stop(conn)
         return munito.admin_view(conn)
+
+
+# ---------------------------------------------------------------------------
+# Accounts (phase 18). Signed-in users (Supabase Auth, GitHub) send their access token as
+# `Authorization: Bearer <token>`; auth.verify() checks it on every request. Every route takes
+# the bot id from the path and checks ownership on the server (owned_bot: a bot that does not
+# exist and one that belongs to someone else both answer 404), and runs its queries under the
+# user's scope, so the database's row-level rules apply as a second lock.
+# ---------------------------------------------------------------------------
+ME_PATHS = re.compile(r"^/me(/|$)")
+ME_PER_USER_HOUR    = 1200     # requests per signed-in user per hour
+ME_BAD_TOKEN_IP_HR  = 60       # rejected tokens per address per hour, then 429
+CLAIMS_PER_USER_HR  = 10       # claim attempts (each one tries a key)
+KEY_CHANGES_USER_HR = 20       # rotate + revoke
+_me_user_limit  = HourlyLimiter(ME_PER_USER_HOUR)
+_me_bad_token   = HourlyLimiter(ME_BAD_TOKEN_IP_HR)
+_claim_limit    = HourlyLimiter(CLAIMS_PER_USER_HR)
+_key_change_lim = HourlyLimiter(KEY_CHANGES_USER_HR)
+
+
+def _too_many(wait, what):
+    raise HTTPException(status_code=429, detail=f"Too many {what}; try again later.", headers={"Retry-After": str(wait)})
+
+
+def _current_user(request: Request, authorization):
+    ip = _client_ip(request)
+    wait = _me_bad_token.wait(ip)
+    if wait:
+        _too_many(wait, "rejected sign-ins from this address")
+    try:
+        user = auth.from_header(authorization)
+    except auth.AuthError as e:
+        _me_bad_token.record(ip)
+        raise HTTPException(status_code=401, detail=str(e), headers={"WWW-Authenticate": "Bearer"})
+    wait = _me_user_limit.wait(user.id)
+    if wait:
+        _too_many(wait, "requests")
+    _me_user_limit.record(user.id)
+    return user
+
+
+def _user_scope(user):
+    return ("user", user.id)
+
+
+def _my_bot(user, bot_id):
+    """The bot as a `company` dict for the shared helpers, scoped to this user; 404 if not theirs."""
+    with connection(scope=_user_scope(user)) as conn:
+        bot = owned_bot(conn, user.id, bot_id)
+    if not bot:
+        raise HTTPException(status_code=404, detail="Bot not found")
+    return {**bot, "_scope": _user_scope(user)}
+
+
+class ClaimBody(BaseModel):
+    api_key: str = Field(..., min_length=8, max_length=200)
+
+
+@app.get("/me")
+def me(request: Request, authorization: Optional[str] = Header(None)):
+    """The signed-in user's bots. No email or name: the server does not need them."""
+    user = _current_user(request, authorization)
+    with connection(scope=_user_scope(user)) as conn:
+        bots = bots_for_user(conn, user.id)
+    return {"user": {"id": user.id, "provider": user.provider}, "bots": bots}
+
+
+@app.post("/me/signed-in")
+def me_signed_in(request: Request, authorization: Optional[str] = Header(None)):
+    """Called once by the app after a sign-in, so it shows in the user's activity log."""
+    user = _current_user(request, authorization)
+    with connection(scope=_user_scope(user)) as conn:
+        add_account_event(conn, user.id, "signed_in", detail={"provider": user.provider})
+    return {"ok": True}
+
+
+@app.get("/me/events")
+def me_events(request: Request, authorization: Optional[str] = Header(None)):
+    user = _current_user(request, authorization)
+    with connection(scope=_user_scope(user)) as conn:
+        return {"events": list_account_events(conn, user.id)}
+
+
+@app.post("/me/bots/claim")
+def me_claim(data: ClaimBody, request: Request, authorization: Optional[str] = Header(None)):
+    """Attach an existing bot to this account by pasting its key once. The key keeps working."""
+    user = _current_user(request, authorization)
+    wait = _claim_limit.wait(user.id)
+    if wait:
+        _too_many(wait, "claim attempts")
+    _claim_limit.record(user.id)
+    # The connecting role, on purpose: an unowned bot is invisible under the user's scope.
+    # claim_bot only ever sets this user as owner of a bot that has none.
+    with connection() as conn:
+        result, bot = claim_bot(conn, user.id, data.api_key)
+        if result == "claimed":
+            add_account_event(conn, user.id, "bot_claimed", bot["id"])
+    if result == "not_found":
+        raise HTTPException(status_code=404, detail="No bot without an owner has that key.")
+    return {"result": result, "bot": {"id": bot["id"], "name": bot["company_name"]}}
+
+
+@app.post("/me/bots/{bot_id}/key/rotate")
+def me_rotate_key(bot_id: int, request: Request, authorization: Optional[str] = Header(None)):
+    """A new key, shown once; the old one stops working at once."""
+    user = _current_user(request, authorization)
+    bot = _my_bot(user, bot_id)
+    wait = _key_change_lim.wait(user.id)
+    if wait:
+        _too_many(wait, "key changes")
+    _key_change_lim.record(user.id)
+    key = new_api_key()
+    with connection(scope=_user_scope(user)) as conn:
+        set_bot_key(conn, bot["id"], key)
+        add_account_event(conn, user.id, "key_rotated", bot["id"])
+    return {"api_key": key, "key_prefix": key[:6]}
+
+
+@app.post("/me/bots/{bot_id}/key/revoke")
+def me_revoke_key(bot_id: int, request: Request, authorization: Optional[str] = Header(None)):
+    """No key at all: the SDK stops sending until a new key is made (rotate)."""
+    user = _current_user(request, authorization)
+    bot = _my_bot(user, bot_id)
+    wait = _key_change_lim.wait(user.id)
+    if wait:
+        _too_many(wait, "key changes")
+    _key_change_lim.record(user.id)
+    with connection(scope=_user_scope(user)) as conn:
+        set_bot_key(conn, bot["id"], None)
+        add_account_event(conn, user.id, "key_revoked", bot["id"])
+    return {"key_active": False}
+
+
+@app.get("/me/bots/{bot_id}/health")
+def me_bot_health(bot_id: int, request: Request, authorization: Optional[str] = Header(None)):
+    bot = _my_bot(_current_user(request, authorization), bot_id)
+    url = _bot_webhook(bot["id"])
+    return {**_bot_health_for(bot), "slack": {"connected": bool(url), "ends_with": url[-4:] if url else None}}
+
+
+@app.get("/me/bots/{bot_id}/incidents")
+def me_bot_incidents(bot_id: int, request: Request, authorization: Optional[str] = Header(None), limit: int = 50):
+    return _incidents_for(_my_bot(_current_user(request, authorization), bot_id), limit)
+
+
+@app.get("/me/bots/{bot_id}/incidents/{incident_id}")
+def me_bot_incident(bot_id: int, incident_id: int, request: Request, authorization: Optional[str] = Header(None)):
+    return _incident_detail_for(_my_bot(_current_user(request, authorization), bot_id), incident_id)
+
+
+@app.post("/me/bots/{bot_id}/incidents/{incident_id}/ask")
+def me_bot_ask(bot_id: int, incident_id: int, data: AskBody, request: Request,
+               authorization: Optional[str] = Header(None)):
+    return _ask(_my_bot(_current_user(request, authorization), bot_id), incident_id, data.question)
+
+
+@app.get("/me/bots/{bot_id}/digests")
+def me_bot_digests(bot_id: int, request: Request, authorization: Optional[str] = Header(None), limit: int = 7):
+    return _digests_for(_my_bot(_current_user(request, authorization), bot_id), limit)
+
+
+@app.post("/me/bots/{bot_id}/slack")
+def me_bot_slack(bot_id: int, data: SlackBody, request: Request, authorization: Optional[str] = Header(None)):
+    return _set_slack_for(_my_bot(_current_user(request, authorization), bot_id), data.webhook)
+
+
+@app.delete("/me/bots/{bot_id}")
+def me_delete_bot(bot_id: int, request: Request, authorization: Optional[str] = Header(None)):
+    """Delete the bot and everything that belongs to it (cannot be undone)."""
+    user = _current_user(request, authorization)
+    bot = _my_bot(user, bot_id)
+    with connection(scope=_user_scope(user)) as conn:
+        counts = delete_company(conn, bot["id"])
+        add_account_event(conn, user.id, "bot_deleted", bot["id"], {"rows": sum(counts.values())})
+    _cache.pop(bot["id"], None)
+    _webhooks.pop(bot["id"], None)
+    return {"deleted": True, "bot_id": bot["id"], "rows": counts}
+
+
+@app.middleware("http")
+async def me_cors(request: Request, call_next):
+    """Cross-origin calls from the site's exact origins to /me/*, with the Authorization header.
+    No cookies are used (allow-credentials stays off): the token travels only in that header."""
+    origin = request.headers.get("origin")
+    if not ME_PATHS.match(request.url.path) or origin not in CORS_ORIGINS:
+        return await call_next(request)
+    if request.method == "OPTIONS":
+        return Response(status_code=200, headers={
+            "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Methods": "GET, POST, DELETE",
+            "Access-Control-Allow-Headers": "Authorization, Content-Type", "Access-Control-Max-Age": "600",
+            "Vary": "Origin"})
+    response = await call_next(request)
+    response.headers["Access-Control-Allow-Origin"] = origin
+    response.headers["Access-Control-Expose-Headers"] = "Retry-After"
+    response.headers["Vary"] = "Origin"
+    return response
+
+
+# ---------------------------------------------------------------------------
+# Crash logging without user data (phase 18). An unexpected exception is logged as its class and
+# the code location only: exception messages can carry values (a database error can quote a
+# row), and those must not reach Render's logs. Added last, so it wraps every route.
+# ---------------------------------------------------------------------------
+def _where(tb):
+    last = None
+    while tb is not None:
+        last, tb = tb, tb.tb_next
+    return f"{os.path.basename(last.tb_frame.f_code.co_filename)}:{last.tb_lineno}" if last else "?"
+
+
+@app.middleware("http")
+async def redact_crashes(request: Request, call_next):
+    try:
+        return await call_next(request)
+    except Exception as e:
+        print(f"ERROR {request.method} {request.url.path}: {type(e).__name__} at {_where(e.__traceback__)}", flush=True)
+        return JSONResponse(status_code=500, content={"detail": "Internal error"})
+
+
+def _quiet_thread_error(args):
+    name = args.thread.name if args.thread else "?"
+    print(f"ERROR in thread {name}: {args.exc_type.__name__} at {_where(args.exc_traceback)}", flush=True)
+
+
+threading.excepthook = _quiet_thread_error

@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { ApiError, clearKey, getKey, isDemo, request, setKey, type BotHealth as Health } from "./api";
 import { DEMO_BLURB, DEMO_NAME, PRODUCT_NAME, REPO_URL } from "../config";
 import { href, useRoute, type Route } from "./router";
@@ -9,6 +9,8 @@ import BotHealth from "./screens/BotHealth";
 import Setup from "./screens/Setup";
 import TryPage from "./screens/TryPage";
 import Admin from "./screens/Admin";
+import Account from "./screens/Account";
+import { finishSignIn, isAuthReturn } from "./auth";
 
 const BASE = import.meta.env.BASE_URL;          // "/ShiftLens/"
 
@@ -63,8 +65,19 @@ export default function App() {
 
   const signOut = () => { clearKey(); window.location.hash = "#/"; bump(x => x + 1); };
 
+  // back from GitHub (/app/?code=...): finish the sign-in, note it in the activity log, clean the URL
+  const [finishing, setFinishing] = useState(() => !demo && isAuthReturn());
+  useEffect(() => {
+    if (!finishing) return;
+    finishSignIn()
+      .then(s => s && request("/me/signed-in", { method: "POST", token: s.access_token }).catch(() => undefined))
+      .finally(() => { setFinishing(false); bump(x => x + 1); });
+  }, [finishing]);
+
   let screen: ReactNode;
-  if (route.name === "try") screen = <TryPage />;
+  if (finishing) screen = <PageTitle sub="Finishing the sign-in…">Account</PageTitle>;
+  else if (route.name === "try") screen = <TryPage />;
+  else if (route.name === "account" && !demo) screen = <Account />;
   else if (route.name === "admin" && !demo) screen = <Admin />;
   else if (route.name === "setup" && !demo) screen = <Setup onSignedIn={() => bump(x => x + 1)} />;
   else if (!signedIn) screen = <SignIn onSignedIn={() => bump(x => x + 1)} />;
@@ -95,6 +108,7 @@ export default function App() {
               {signedIn && <NavLink to={{ name: "health" }} cur={route}>Bot health</NavLink>}
               {!demo && signedIn && <NavLink to={{ name: "setup" }} cur={route}>Setup</NavLink>}
               <NavLink to={{ name: "try" }} cur={route}><span className="sm:hidden">Try</span><span className="hidden sm:inline">Try without code</span></NavLink>
+              {!demo && <NavLink to={{ name: "account" }} cur={route}>Account</NavLink>}
             </nav>
           )}
           <div className="ml-auto flex items-center gap-2">

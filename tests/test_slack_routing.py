@@ -1,7 +1,9 @@
 """Per-bot Slack webhook (POST /bot/slack) and routing (_notify). Fakes for DB and Slack."""
+import os
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from fastapi.testclient import TestClient  # noqa: E402
@@ -27,12 +29,20 @@ class Slack(unittest.TestCase):
         main._authenticate = lambda key: {"id": 41, "company_name": "Acme bot"}
         main.OWNER_COMPANY_IDS = {12}
         main._webhooks.clear()
+        self.env = mock.patch.dict(os.environ, {"SHIFTLENS_DATA_KEY": "x" * 43})   # webhooks need the data key
+        self.env.start()
         self.c = TestClient(main.app)
 
     def tearDown(self):
+        self.env.stop()
         for n, f in self.orig.items():
             setattr(main, n, f)
         main._webhooks.clear()
+
+    def test_without_the_data_key_nothing_is_stored(self):
+        os.environ.pop("SHIFTLENS_DATA_KEY")
+        r = self.post(HOOK)
+        self.assertEqual(r.status_code, 503); self.assertEqual(self.store, {}); self.assertEqual(self.sent, [])
 
     def post(self, webhook):
         return self.c.post("/bot/slack", json={"webhook": webhook}, headers={"X-API-Key": "sk-x"})

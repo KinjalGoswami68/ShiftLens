@@ -9,3 +9,5 @@ pydantic==2.14.3
 psycopg2-binary==2.9.13
 fastembed==0.9.1
 onnxruntime==1.31.1
+PyJWT==2.15.1
+cryptography==50.0.2

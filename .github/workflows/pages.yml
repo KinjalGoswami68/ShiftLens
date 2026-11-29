@@ -45,13 +45,16 @@ jobs:
         env:
           PAGES_BASE: /${{ github.event.repository.name }}/
           VITE_REPO_URL: https://github.com/${{ github.repository }}
+          # sign-in (phase 18): public values, kept as repository *variables* (not secrets)
+          VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
         run: npm run build
 
       - name: No secrets in the built site
         working-directory: web
         run: |
           # a real Slack webhook (the Setup screen's placeholder "https://hooks.slack.com/services/…" is fine)
-          if grep -rEn 'sk-[0-9a-f]{32}|gsk_|postgres(ql)?://|hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]+' dist; then
+          if grep -rEn 'sk-[0-9a-f]{32}|gsk_|sb_secret_[A-Za-z0-9_-]{16,}|postgres(ql)?://|hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]+' dist; then
             echo "::error::dist/ contains something that looks like a secret"; exit 1
           fi
           echo "no secret patterns in dist/"

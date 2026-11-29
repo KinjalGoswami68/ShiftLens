@@ -25,3 +25,12 @@ export const DEMO_BLURB = "a fictional support bot fed by real fixture traffic";
 
 // A request slower than this shows "the server is waking up" (Render free tier sleeps).
 export const COLD_START_MS = 5000;
+
+// Sign-in (phase 18): Supabase Auth, GitHub only. Both values are public by design (the
+// publishable key only lets a browser start a sign-in; row-level security and our own API
+// decide what anyone can read). Set at build time: Cloudflare Pages -> Settings -> Variables,
+// and the repository variables SUPABASE_URL / SUPABASE_PUBLISHABLE_KEY for pages.yml.
+// Empty: the account page says sign-in is not set up on this build.
+const VITE_ENV = (import.meta as { env?: Record<string, string | undefined> }).env ?? {};
+export const SUPABASE_URL: string = VITE_ENV.VITE_SUPABASE_URL ?? "";
+export const SUPABASE_PUBLISHABLE_KEY: string = VITE_ENV.VITE_SUPABASE_PUBLISHABLE_KEY ?? "";

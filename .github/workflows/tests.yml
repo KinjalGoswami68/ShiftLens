@@ -1,0 +1,58 @@
+# Unit tests and the isolation proof (phase 18) on every push to any branch and every pull
+# request. The isolation tests run against a throwaway Postgres service on the runner, never
+# against Supabase: no secrets are used here. Public repo: GitHub-hosted runners cost nothing.
+
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: shiftlens_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      # 127.0.0.1, not localhost: some systems try IPv6 first and every connect waits
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/shiftlens_test
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Text files are UTF-8 without BOM
+        run: python3 scripts/check_encoding.py
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+          cache: pip
+
+      - name: Install (exact versions from requirements.txt)
+        run: pip install -r requirements.txt
+
+      - name: Unit tests and isolation tests
+        run: python -m unittest discover -s tests -t . -v 2>&1 | tail -n 60; exit ${PIPESTATUS[0]}
+
+      - name: Isolation result table
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: isolation-results
+          path: test-results/isolation.md
+          if-no-files-found: warn

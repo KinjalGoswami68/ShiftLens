@@ -17,3 +17,9 @@ fixtures/m10/_munito_results.json
 # M11 static site (web/)
 web/node_modules/
 web/dist/
+
+# phase 18: isolation test results, database backups (may contain user data: never commit)
+test-results/
+backups/
+# Vite local env files (web/.env.local: local test settings)
+*.local
