@@ -83,7 +83,10 @@ export default function Account() {
   };
   const revoke = async (b: Bot) => {
     if (!window.confirm(`Switch off the key of ${b.name}? Your bot stops sending answers until you make a new key.`)) return;
-    if (await act(`/me/bots/${b.id}/key/revoke`)) { setMsg(`The key of ${b.name} is off.`); void load(); }
+    if (await act(`/me/bots/${b.id}/key/revoke`)) {
+      setShown(s => (s && s.bot.id === b.id ? null : s));          // that key no longer works: stop showing it
+      setMsg(`The key of ${b.name} is off.`); void load();
+    }
   };
   const claim = async (e: FormEvent) => {
     e.preventDefault();

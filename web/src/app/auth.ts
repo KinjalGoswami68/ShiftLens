@@ -40,12 +40,23 @@ export async function signInWithGitHub(returnHash = "#/account") {
 
 /** Finish a sign-in after the redirect: exchange the code (the client does it on load), clean
  *  the address bar, go to where the user started. Returns the session or null. */
-export async function finishSignIn(): Promise<Session | null> {
+let finishing: Promise<Session | null> | null = null;
+
+export function finishSignIn(): Promise<Session | null> {
+  // once per page load: React runs start-up effects twice in development, and the code is single-use
+  if (!finishing) finishing = doFinishSignIn();
+  return finishing;
+}
+
+async function doFinishSignIn(): Promise<Session | null> {
   const sb = await supabase();
   const { data } = await sb.auth.getSession();
   let target = "#/account";
   try { target = sessionStorage.getItem(RETURN) || target; sessionStorage.removeItem(RETURN); } catch { /* ignore */ }
   window.history.replaceState(null, "", `${window.location.pathname}${target}`);   // drops ?code=...
+  // replaceState fires no hashchange, so tell the router the screen changed (else it stays on the
+  // screen of the old address and a click on a link to the same hash does nothing)
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
   return data.session;
 }
 

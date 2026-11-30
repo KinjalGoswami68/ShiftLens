@@ -870,6 +870,21 @@ def add_account_event(conn, user_id, action, company_id=None, detail=None):
                     None if detail is None else json.dumps(detail)))
 
 
+def add_account_event_once(conn, user_id, action, within_s, detail=None):
+    """Like add_account_event, but skipped when the same user already has this action in the last
+    `within_s` seconds (a page that calls twice logs one line). The advisory lock (this transaction
+    only) makes two calls at the same moment wait for each other. Returns True if a line was added."""
+    cursor = conn.cursor()
+    cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"account_event:{user_id}:{action}",))
+    cursor.execute("""INSERT INTO account_events (user_id, action, detail)
+                      SELECT %s, %s, %s
+                      WHERE NOT EXISTS (SELECT 1 FROM account_events WHERE user_id = %s AND action = %s
+                                        AND created_at > now() - make_interval(secs => %s))""",
+                   (str(user_id), action, None if detail is None else json.dumps(detail),
+                    str(user_id), action, float(within_s)))
+    return cursor.rowcount == 1
+
+
 def list_account_events(conn, user_id, limit=100):
     cursor = conn.cursor()
     cursor.execute("""SELECT action, company_id, detail, created_at FROM account_events

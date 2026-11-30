@@ -240,6 +240,16 @@ class AccountRoutes(Base):
         self.check("owner", "POST", f"/me/bots/{self.bots['B']}/key/revoke", "user B (owner)", h, {200}, must_not_contain=())
         self.check("owner", "GET", "/bot/health", "B's key after revoke", {"X-API-Key": new_key}, {401})
 
+    def test_signed_in_is_logged_once(self):
+        h = self.as_user(UA)
+        self.check("activity", "POST", "/me/signed-in", "user A", h, {200})
+        self.check("activity", "POST", "/me/signed-in", "user A again at once", h, {200})
+        r = self.check("activity", "GET", "/me/events", "user A", h, {200})
+        self.assertEqual([e["action"] for e in r.json()["events"]], ["signed_in"])
+        self.check("activity", "POST", "/me/signed-in", "user B", self.as_user(UB), {200}, must_not_contain=())
+        r = self.check("activity", "GET", "/me/events", "user A after B signed in", h, {200})
+        self.assertEqual(len(r.json()["events"]), 1)
+
     def test_claim(self):
         self.check("claim", "POST", "/me/bots/claim", "user A with B's key (B is owned)", self.as_user(UA), {404},
                    {"api_key": self.keys["B"]})

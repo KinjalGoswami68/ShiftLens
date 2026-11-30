@@ -91,6 +91,7 @@ from database import (
     set_bot_key,
     new_api_key,
     add_account_event,
+    add_account_event_once,
     list_account_events,
 )
 from alerts import send_slack_text
@@ -1461,6 +1462,7 @@ ME_PER_USER_HOUR    = 1200     # requests per signed-in user per hour
 ME_BAD_TOKEN_IP_HR  = 60       # rejected tokens per address per hour, then 429
 CLAIMS_PER_USER_HR  = 10       # claim attempts (each one tries a key)
 KEY_CHANGES_USER_HR = 20       # rotate + revoke
+SIGNED_IN_DEDUPE_S  = 60       # a second 'signed in' from the same account within this is not logged
 _me_user_limit  = HourlyLimiter(ME_PER_USER_HOUR)
 _me_bad_token   = HourlyLimiter(ME_BAD_TOKEN_IP_HR)
 _claim_limit    = HourlyLimiter(CLAIMS_PER_USER_HR)
@@ -1519,7 +1521,7 @@ def me_signed_in(request: Request, authorization: Optional[str] = Header(None)):
     """Called once by the app after a sign-in, so it shows in the user's activity log."""
     user = _current_user(request, authorization)
     with connection(scope=_user_scope(user)) as conn:
-        add_account_event(conn, user.id, "signed_in", detail={"provider": user.provider})
+        add_account_event_once(conn, user.id, "signed_in", SIGNED_IN_DEDUPE_S, detail={"provider": user.provider})
     return {"ok": True}
 
 
