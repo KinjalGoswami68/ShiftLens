@@ -14,6 +14,7 @@ Restore one table (only if a rollback needs it), in psql or a script:
     COPY <schema>.<table> FROM STDIN WITH (FORMAT csv, HEADER true)
 """
 import argparse
+import io
 import json
 import os
 import sys
@@ -34,12 +35,19 @@ def main():
     meta = {"schema": args.schema, "taken_at": stamp, "tables": {}}
     with database.connection() as conn:
         cur = conn.cursor()
+        # Supabase stops statements after 2 min; copying outputs (embeddings) from India takes longer.
+        # SET LOCAL: this transaction only, gone when the backup ends.
+        cur.execute("SET LOCAL statement_timeout = '15min'")
         cur.execute("""SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
                        WHERE n.nspname = %s AND c.relkind = 'r' ORDER BY 1""", (args.schema,))
         tables = [t for (t,) in cur.fetchall()]
         for t in tables:
-            with open(out / f"{t}.csv", "w", encoding="utf-8", newline="") as f:
-                cur.copy_expert(f'COPY "{args.schema}"."{t}" TO STDOUT WITH (FORMAT csv, HEADER true)', f)
+            # Into memory first, then to disk: copying straight into a file was slow enough on this
+            # laptop (disk scanning) that the connection dropped after ~60 s mid-copy of outputs.
+            # Bytes as sent by the server (UTF-8). Tables are small (tens of MB at most).
+            buf = io.BytesIO()
+            cur.copy_expert(f'COPY "{args.schema}"."{t}" TO STDOUT WITH (FORMAT csv, HEADER true)', buf)
+            (out / f"{t}.csv").write_bytes(buf.getvalue())
             cur.execute(f'SELECT count(*) FROM "{args.schema}"."{t}"')
             meta["tables"][t] = cur.fetchone()[0]
         if "schema_migrations" in tables:
