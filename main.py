@@ -680,6 +680,7 @@ def health():
         "started_at"         : STARTED_AT,
         "embedding_model"    : model_state["status"],
         "db_ssl"             : ssl_mode(),
+        "data_key"           : "ok" if secretbox.available() else "missing",   # never any part of the key
         **_memory_mb(),
         "timestamp"          : datetime.now(timezone.utc).isoformat(timespec="seconds")
     }

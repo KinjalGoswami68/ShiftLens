@@ -344,6 +344,13 @@ class KeyRoutes(Base):
 
 
 class DemoAndAdmin(Base):
+    def test_health_says_key_ok_without_showing_it(self):
+        r = self.check("health", "GET", "/health", "visitor", {}, {200}, must_not_contain=("k" * 43,))
+        self.assertEqual(r.json()["data_key"], "ok")
+        with mock.patch.dict(os.environ, {"SHIFTLENS_DATA_KEY": ""}):
+            r = self.check("health", "GET", "/health", "visitor (no data key set)", {}, {200})
+            self.assertEqual(r.json()["data_key"], "missing")
+
     def test_demo_routes_only_show_volt(self):
         ib = self.inc["B"]
         self.check("demo", "GET", f"/demo/volt/incidents/{ib}", "visitor (B's incident id)", {}, {404})

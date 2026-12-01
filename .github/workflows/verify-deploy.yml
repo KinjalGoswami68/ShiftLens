@@ -51,6 +51,7 @@ jobs:
               if [ "$commit" = "$GITHUB_SHA" ] && [ "$db" = "ok" ] && [ "$model" = "ready" ]; then
                 jq . health.json
                 echo "::notice::Render memory: rss $(jq -r '.rss_mb' health.json) MB, peak $(jq -r '.peak_rss_mb' health.json) MB of 512 MB"
+                echo "::notice::Data key: $(jq -r '.data_key // "not reported"' health.json), db_ssl: $(jq -r '.db_ssl' health.json)"
                 exit 0
               fi
             else
