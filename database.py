@@ -712,12 +712,14 @@ def registrations_last_24h(conn):
 
 
 def empty_companies(conn, older_than_days=7):
-    """Companies with no stored answers, registered more than older_than_days ago:
-    [(id, company_name, created_at)]. Candidates for the daily cleanup."""
+    """Companies with no stored answers, registered more than older_than_days ago and not on
+    anyone's account: [(id, company_name, created_at)]. Candidates for the daily cleanup.
+    A bot someone added to their account is never removed by the cleanup (phase 18)."""
     cursor = conn.cursor()
     cursor.execute("""
         SELECT c.id, c.company_name, c.created_at FROM companies c
         WHERE c.created_at < now() - make_interval(days => %s)
+          AND c.owner_id IS NULL
           AND NOT EXISTS (SELECT 1 FROM outputs o WHERE o.company_id = c.id)
         ORDER BY c.id""", (int(older_than_days),))
     return cursor.fetchall()

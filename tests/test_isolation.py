@@ -344,6 +344,19 @@ class KeyRoutes(Base):
 
 
 class DemoAndAdmin(Base):
+    def test_cleanup_never_removes_an_owned_bot(self):
+        import database
+        with database.connection() as conn:
+            cur = conn.cursor()
+            cur.execute("INSERT INTO companies (company_name, owner_id, created_at) VALUES "
+                        "('old empty, owned', %s, now() - interval '30 days'), "
+                        "('old empty, unowned', NULL, now() - interval '30 days') RETURNING id", (UB,))
+            owned, unowned = [r[0] for r in cur.fetchall()]
+            ids = [r[0] for r in database.empty_companies(conn, 7)]
+        self.assertNotIn(owned, ids)
+        self.assertIn(unowned, ids)
+        RESULTS.append(("cleanup", "daily cleanup of empty bots", "owned bot, 30 days, 0 answers", "kept", "kept", True))
+
     def test_health_says_key_ok_without_showing_it(self):
         r = self.check("health", "GET", "/health", "visitor", {}, {200}, must_not_contain=("k" * 43,))
         self.assertEqual(r.json()["data_key"], "ok")
