@@ -70,7 +70,7 @@ class Facts(unittest.TestCase):
         self.assertEqual(labels["T1"]["label"], "started 12 Nov")
         self.assertEqual(labels["S2"]["label"], "refusals 0% → 100%")
         self.assertTrue(labels["S1"]["label"].startswith("length ") and labels["S1"]["label"].endswith("×"))
-        self.assertEqual(labels["R1"]["label"], "content shift 0.86 vs ≥0.95")
+        self.assertEqual(labels["R1"]["label"], "content shift 0.86 vs ≥0.95")   # no numbers in this fact
         self.assertEqual(labels["r010"]["label"], "r010")
         self.assertIn("IST", labels["T1"]["title"])                    # exact time only in the hover title
         self.assertNotRegex(" ".join(f["text"] for f in facts), r"\d{1,2}:\d{2}")
@@ -79,6 +79,16 @@ class Facts(unittest.TestCase):
 
 
 class Ask(unittest.TestCase):
+    def test_chip_numbers_match_the_sentence(self):
+        # incident #9 on the demo bot: stored observed 0.865 (3 decimals), sentence says 0.87
+        e = {"signal": "content_shift", "observed": 0.865, "baseline_p1": 0.955,
+             "fact": "the first 10 answers on prompt_version 'v2' moved away from earlier answers "
+                     "(group similarity 0.87; random groups of earlier answers: 0.95 or more in 99%)"}
+        self.assertEqual(ask.regression_label(e), "content shift 0.87 vs ≥0.95")
+        u = {"signal": "uniform_answers", "observed": 0.785, "baseline_p99": 0.6,
+             "fact": "answers on prompt_version 'v2' look alike (similarity to each other 0.79; earlier answers 0.60 or less in 99% of groups)"}
+        self.assertEqual(ask.regression_label(u), "answers alike 0.79 vs ≤0.60")
+
     def test_free_form_question_may_use_tools(self):
         s = Script({"tool_calls": [tool_call("list_answers", {"which": "flagged"})]},
                    final([{"text": "Refusals started on v2.", "ids": ["r010", "r011"]}]))

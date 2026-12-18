@@ -150,12 +150,24 @@ def stat_label(e):
     return e.get("id", "")
 
 
+def _fact_pair(e, pattern):
+    """The two numbers as the fact sentence prints them (rounded from the full values), so a chip
+    never disagrees with the note: the stored fields are already rounded to 3 decimals, and
+    rounding 0.865 again gave 0.86 next to a sentence saying 0.87."""
+    m = re.search(pattern, e.get("fact", ""))
+    return (m.group(1), m.group(2)) if m else None
+
+
 def regression_label(e):
     s = e.get("signal")
     if s == "content_shift":
-        return f"content shift {e.get('observed', 0):.2f} vs ≥{e.get('baseline_p1', 0):.2f}"
+        p = _fact_pair(e, r"group similarity (\d+\.\d+); random groups of earlier answers: (\d+\.\d+)")
+        o, b = p or (f"{e.get('observed', 0):.2f}", f"{e.get('baseline_p1', 0):.2f}")
+        return f"content shift {o} vs ≥{b}"
     if s == "uniform_answers":
-        return f"answers alike {e.get('observed', 0):.2f} vs ≤{e.get('baseline_p99', 0):.2f}"
+        p = _fact_pair(e, r"similarity to each other (\d+\.\d+); earlier answers (\d+\.\d+)")
+        o, b = p or (f"{e.get('observed', 0):.2f}", f"{e.get('baseline_p99', 0):.2f}")
+        return f"answers alike {o} vs ≤{b}"
     if s == "length_change":
         m = re.search(r"median (\d+) chars vs (\d+)", e.get("fact", ""))
         return f"median {m.group(2)} → {m.group(1)} chars" if m else f"length effect {e.get('effect_size', 0):.1f}"
