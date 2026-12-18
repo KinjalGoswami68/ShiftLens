@@ -1,141 +1,98 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="utf-8" />
-    <!-- The landing page is dark only (near-black and silver); the app keeps light/dark + intensity. -->
-    <script>document.documentElement.dataset.theme = "dark";</script>
+    <!-- Light by default; the visitor's choice (theme button) is remembered and applied before the first paint. -->
+    <script>try { var t = localStorage.getItem("shiftlens.home.theme"); if (t === "dark" || t === "light") document.documentElement.dataset.theme = t; } catch (e) {}</script>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#07080A" />
-    <title>%PRODUCT_NAME%</title>
+    <meta name="theme-color" content="#FBF7F2" />
+    <title>%PRODUCT_NAME%: catch bad prompt changes before your users do</title>
     <link rel="canonical" href="%SITE_URL%" />
     <meta name="build" content="%BUILD_COMMIT%" />
-    <meta name="description" content="Monitoring for chatbots: learns what normal answers look like, and when they change sends one Slack message with what changed, probably why, and the requests that prove it." />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='12' fill='none' stroke='%23C9CDD3' stroke-width='3'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%23C9CDD3'/%3E%3C/svg%3E" />
+    <meta name="description" content="ShiftLens watches your chatbot's answers in production. When a prompt or model change shifts them, it opens one incident and shows the answers that prove it." />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='12' fill='none' stroke='%235B4BC4' stroke-width='3'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%235B4BC4'/%3E%3C/svg%3E" />
   </head>
   <body>
-    <canvas id="liquid" aria-hidden="true"></canvas>
-    <div id="stage" aria-hidden="true"><canvas id="stage-back"></canvas><canvas id="stage-front"></canvas></div>
-    <div id="cur" aria-hidden="true"><span class="g">+</span><span class="ring"></span><span class="tag">[open]</span></div>
     <a href="#main" class="skip">Skip to content</a>
 
-    <header class="top">
-      <a href="./" class="home" aria-label="%PRODUCT_NAME% home">
-        <span class="mark-wrap" aria-hidden="true"><svg viewBox="0 0 32 32" width="22" height="22" class="mark"><defs><linearGradient id="mk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="mk1"/><stop offset=".45" class="mk2"/><stop offset=".5" class="mk3"/><stop offset="1" class="mk4"/></linearGradient></defs><circle cx="16" cy="16" r="13" fill="none" stroke="url(#mk)" stroke-width="3"/><circle cx="16" cy="16" r="5" fill="url(#mk)"/><path d="M16 3v5M16 24v5M3 16h5M24 16h5" stroke="url(#mk)" stroke-width="2"/></svg><span class="mark-shine"><i></i></span></span>
+    <header class="nav">
+      <a href="./" class="logo" aria-label="%PRODUCT_NAME% home">
+        <svg viewBox="0 0 32 32" width="22" height="22" aria-hidden="true"><circle cx="16" cy="16" r="12.5" fill="none" stroke="currentColor" stroke-width="3"/><circle cx="16" cy="16" r="5" fill="currentColor"/></svg>
         <span>shiftlens</span>
       </a>
-      <span class="top-sub">monitoring for chatbots</span>
-      <nav aria-label="Main">
+      <nav aria-label="Main" class="links">
         <a href="app/demo/">live demo</a>
         <a href="%REPO_URL%">github</a>
-        <a href="app/" class="hide-sm">sign in</a>
+        <a href="app/#/account" class="pill-link">sign in</a>
+      </nav>
+      <button id="theme" class="icon-btn" type="button" aria-pressed="false" aria-label="Switch to dark theme">
+        <svg class="i-moon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+        <svg class="i-sun" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+      <button id="menu-btn" class="icon-btn menu-btn" type="button" aria-expanded="false" aria-controls="menu" aria-label="Menu">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 8h16M4 16h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+      <nav id="menu" class="menu" aria-label="Menu" hidden>
+        <a href="app/demo/">live demo</a>
+        <a href="%REPO_URL%">github</a>
+        <a href="app/#/account">sign in</a>
       </nav>
     </header>
 
     <main id="main">
-      <!-- 01 hero: the wordmark is the image; the inspector runs behind and through it -->
-      <section id="hero" class="hero">
-        <div class="hero-bottom">
-          <p class="wordmark" aria-hidden="true"><span class="brand-wrap" data-text="Shift"><span class="chrome-text brand-part">Shift</span><span class="sweep"><i>Shift</i></span></span><span class="brand-wrap" data-text="Lens"><span class="chrome-text brand-part">Lens</span><span class="sweep"><i>Lens</i></span></span></p>
-          <div class="hero-under">
-            <h1>%TAGLINE%</h1>
+      <section class="hero" aria-labelledby="hero-h">
+        <div class="hero-text">
+          <p class="eyebrow">monitoring for chatbot answers</p>
+          <h1 id="hero-h">%TAGLINE%</h1>
+          <p class="lede">ShiftLens watches your chatbot's answers in production. When a prompt or model change shifts them, it opens one incident and shows the answers that prove it.</p>
+
+          <p class="eyebrow install-label" id="install-label">install · python 3.9+</p>
+          <div class="cmd" role="group" aria-labelledby="install-label">
+            <code><span class="ps" aria-hidden="true">$</span> pip install "git+https://github.com/KinjalGoswami68/ShiftLens.git#subdirectory=sdk"</code>
+            <button id="copy" class="copy" type="button" aria-label="Copy the install command">
+              <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+              <span>copy</span>
+            </button>
+          </div>
+          <p class="next">Then add <code>import shiftlens</code> and <code>shiftlens.auto()</code> to your bot. <a href="%REPO_URL%#install">Setup guide</a></p>
+          <p id="copy-said" class="sr-only" aria-live="polite"></p>
+
+          <div class="ctas">
+            <a class="btn primary" href="app/demo/">See the live demo</a>
+            <a class="btn ghost" href="app/#/account">
+              <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+              Sign in with GitHub</a>
           </div>
         </div>
-      </section>
 
-      <!-- 02 four scenes, pinned; the inspector behind them changes state (src/landing/scenes.ts) -->
-      <section id="scenes" class="scenes" aria-label="How it works, in four scenes">
-        <div class="scenes-pin">
-          <article class="scene on">
-            <p class="slabel">01 — normal</p>
-            <h2 class="sent split">It learns what normal looks like.</h2>
-          </article>
-          <article class="scene">
-            <p class="slabel">02 — change</p>
-            <h2 class="sent split">Then something changes.</h2>
-          </article>
-          <article class="scene">
-            <p class="slabel">03 — one incident</p>
-            <h2 class="sent split">One incident. <em>Not an alert for every answer.</em></h2>
-          </article>
-          <article class="scene">
-            <p class="slabel">04 — why</p>
-            <h2 class="sent split">And it tells you why, <em>with proof.</em></h2>
-            <div class="note">
-              <p class="note-meta" data-ro="note-meta">investigation note</p>
-              <p class="note-body" id="note-body" aria-hidden="true"></p>
-              <p class="sr-only" id="note-sr"></p>
-            </div>
-          </article>
-        </div>
-      </section>
-
-      <!-- 05 the product, in perspective -->
-      <section id="product" class="sec">
-        <p class="slabel">05 — the app</p>
-        <h2 class="sec-h">The same incident, in the app.</h2>
-        <p class="sec-p">Screens from the live demo bot: its health page, one question asked about incident #9, and the incident with its investigation note and evidence.</p>
-        <div class="stack" id="stack">
-          <figure class="shot s1"><img src="landing/app-health.webp" srcset="landing/app-health-720.webp 720w, landing/app-health.webp 1440w" sizes="(max-width: 639px) 88vw, 60vw" alt="Bot health for the demo bot: ready since 12 Nov, the baseline review with two spot-checked answers to check, and the daily digest." width="1440" height="900" loading="lazy" decoding="async"></figure>
-          <figure class="shot s2"><img src="landing/app-ask.webp" srcset="landing/app-ask-720.webp 720w, landing/app-ask.webp 1440w" sizes="(max-width: 639px) 88vw, 60vw" alt="A question about incident #9, Why do you think this happened, answered in short claims that cite answer ids." width="1440" height="900" loading="lazy" decoding="async"></figure>
-          <figure class="shot s3"><img src="landing/app-incident.webp" srcset="landing/app-incident-720.webp 720w, landing/app-incident.webp 1440w" sizes="(max-width: 639px) 88vw, 60vw" alt="Incident #9: SEV2, cause prompt_change with confidence 0.90, the investigation note with cited evidence, and changed answers next to normal ones." width="1440" height="900" loading="lazy" decoding="async"></figure>
-        </div>
-        <p class="sec-link"><a href="app/demo/" class="tl">open the live demo <span aria-hidden="true">↗</span></a></p>
-      </section>
-
-      <!-- 06 numbers, as type -->
-      <section id="score" class="sec">
-        <p class="slabel">06 — measured</p>
-        <h2 class="sec-h">Measured, misses included.</h2>
-        <p class="sec-p">8 scripted scenarios replayed through the production code: 300 normal answers, then 100 changed ones. One seed, so these are single runs, not rates.</p>
-        <div class="nums">
-          <div class="nr"><p class="n">7 of 8</p><p class="d">causes named right<small>"not sure" counts right where the cause can't be known</small></p></div>
-          <div class="nr"><p class="n">0 of 2</p><p class="d">false incidents on normal traffic<small>more normal answers; a harmless version bump</small></p></div>
-          <div class="nr"><p class="n">10</p><p class="d">answers to catch a prompt change<small>when the bot sends prompt_version</small></p></div>
-          <p class="caveat"><span>weak spot</span> topic shift: caught after 4 answers, but the note said "unknown".</p>
-        </div>
-        <p class="sec-link"><a href="%SCORECARD_URL%" class="tl">full scorecard, including the misses →</a></p>
-      </section>
-
-      <!-- 07 how it plugs in -->
-      <section id="install" class="sec">
-        <p class="slabel">07 — install</p>
-        <h2 class="sec-h">Three lines.</h2>
-        <p class="sec-p">Get a key in <a href="app/#/setup" class="tl">the app</a>, then post each answer after your bot replies. No code? <a href="app/#/try" class="tl">Try it on your own answers →</a></p>
-        <div class="code">
-          <button type="button" class="copy" data-copy="snippet" aria-label="Copy the install snippet">copy</button>
-<pre id="snippet"><code><span class="k">import</span> requests
-requests.post(<span class="s">"%API_BASE%/ingest"</span>, headers={<span class="s">"X-API-Key"</span>: KEY},
-              json={<span class="s">"prompt"</span>: question, <span class="s">"response"</span>: answer})</code></pre>
-          <span class="sr-only" aria-live="polite" data-copied></span>
-        </div>
-        <figure class="screen">
-          <i class="tick tl" aria-hidden="true"></i><i class="tick tr" aria-hidden="true"></i><i class="tick bl" aria-hidden="true"></i><i class="tick br" aria-hidden="true"></i>
-          <div class="screen-in">
-            <video id="demo-video" width="1280" height="720" controls preload="none" playsinline poster="demo/poster.jpg"
-                   aria-label="ShiftLens demo video, 80 seconds, no sound, captions in the picture: the landing page, the demo bot's incident and investigation note, one question, and a try without code">
-              <source src="demo/shiftlens-demo.mp4" type="video/mp4">
-              <track kind="captions" src="demo/captions.vtt" srclang="en" label="English">
-            </video>
-            <button id="demo-play" type="button" aria-label="Play the 80-second demo video" class="play"><span aria-hidden="true"><svg viewBox="0 0 24 24" width="26" height="26" fill="#F2F3F5"><path d="M7 4.5v15l12.5-7.5z"/></svg></span></button>
+        <div id="demo" class="demo" aria-label="Demo: a recorded incident on the Volt Electronics support bot">
+          <div class="bar">
+            <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <div class="tabs" role="tablist" aria-label="Demo steps" data-tabs></div>
+            <span class="state mono" data-state aria-hidden="true"></span>
+            <button class="replay" type="button" data-replay aria-label="Replay the demo from the start">
+              <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4.5h4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span>replay</span>
+            </button>
           </div>
-          <figcaption>demo · 80 s · no sound · captions in the picture</figcaption>
-        </figure>
-        <p class="sec-p after">Built to catch when your bot's behaviour changes, not to fact-check single answers. <a href="%REPO_URL%#limits" class="tl">Limits</a></p>
+          <div id="demo-screen" class="screen" role="tabpanel" tabindex="0">
+            <div data-screen aria-hidden="true"></div>
+            <p class="sr-only" data-sr></p>
+          </div>
+          <p class="demo-foot mono">recorded demo · Volt Electronics support bot · incident #9 · 12 nov</p>
+        </div>
       </section>
 
-      <!-- closing -->
-      <section id="offer" class="sec closing">
-        <h2 class="big">Have a bot with real traffic? <em>Send me 50 answers.</em></h2>
-        <p class="sec-link"><a href="%REPO_URL%/issues/new?title=50+answers" class="tl">open a github issue →</a></p>
-        <p class="fine">Issues are public: share anonymised answers only, never customer data or keys.</p>
+      <section class="later">
+        <p>Preview of the first screen. The rest of the page comes after your feedback.</p>
       </section>
     </main>
 
-    <footer class="foot">
-      <a href="%REPO_URL%">github</a>
-      <a href="privacy/">privacy</a>
-      <span>mit licence</span>
-    </footer>
-    <script type="module" src="/src/landing/main.ts"></script>
+    <div id="review" class="review" hidden>
+      <p class="mono">review only (not on the live site)</p>
+      <div><span>palette</span><button type="button" data-palette="peach">peach + lavender</button><button type="button" data-palette="mint">mint + sky</button></div>
+      <div><span>panel</span><button type="button" data-panel="ink">ink</button><button type="button" data-panel="light">light</button></div>
+    </div>
+
+    <script type="module" src="/src/home/main.ts"></script>
   </body>
-</html>
