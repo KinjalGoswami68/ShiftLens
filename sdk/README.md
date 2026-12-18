@@ -3,7 +3,7 @@
 Sends each chatbot exchange to ShiftLens in a background thread. No dependencies.
 
 ```bash
-pip install "git+https://github.com/KinjalGoswami68/ShiftLens.git#subdirectory=sdk"
+pip install shiftlens
 ```
 
 ```python
@@ -41,4 +41,3 @@ Up to 300 answers per bot per day. Imported answers teach the bot what normal lo
 are checked in its baseline review) but never open incidents or post to Slack. It blocks until
 the batches are sent and returns `{"accepted", "skipped", "batches", "stopped"}`.
 
-Not on PyPI yet (the name `shiftlens` is free there); until then install from GitHub as above.

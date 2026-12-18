@@ -1,9 +1,9 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]   # "license" as an SPDX string
 build-backend = "setuptools.build_meta"
 
 [project]
-# Final name (M12): shiftlens. Not on PyPI yet; publish with: python -m build && twine upload dist/*
+# On PyPI as "shiftlens". Released by .github/workflows/publish-sdk.yml when a tag sdk-v<version> is pushed.
 name = "shiftlens"
 version = "0.2.0"
 description = "Send chatbot prompts and responses to ShiftLens, which catches regressions and explains them."
@@ -14,7 +14,10 @@ authors = [{ name = "Kinjal Goswami" }]
 dependencies = []
 
 [project.urls]
+Homepage = "https://shiftlens.pages.dev/"
 Source = "https://github.com/KinjalGoswami68/ShiftLens"
+Documentation = "https://github.com/KinjalGoswami68/ShiftLens/blob/main/sdk/README.md"
+Issues = "https://github.com/KinjalGoswami68/ShiftLens/issues"
 
 [tool.setuptools]
 packages = ["shiftlens"]
