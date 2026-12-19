@@ -3,7 +3,7 @@ import { InstallBox } from "./InstallBox";
 import { LINKS } from "./links";
 
 // Everything below the first screen. Only what is live today; numbers are the real ones
-// (incident #9 on the demo bot, docs/SCORECARD.md).
+// (incident #9 on the demo bot, docs/SCORECARD.md). Plain sentences, no dates, chatbots only.
 
 const PAD = "px-[72px] phone:px-5";
 
@@ -20,12 +20,12 @@ function Heading({ id, children }: { id: string; children: ReactNode }) {
 }
 
 function Section({ id, label, title, intro, children, wide = false }: {
-  id: string; label: string; title: ReactNode; intro?: ReactNode; children: ReactNode; wide?: boolean;
+  id: string; label?: string; title: ReactNode; intro?: ReactNode; children: ReactNode; wide?: boolean;
 }) {
   return (
     <section id={id} aria-labelledby={`${id}-h`} className={`${PAD} py-24 phone:py-16`}>
       <div className={`mx-auto flex ${wide ? "max-w-[1160px]" : "max-w-[1000px]"} flex-col items-center gap-5 text-center`}>
-        <Label>{label}</Label>
+        {label && <Label>{label}</Label>}
         <Heading id={`${id}-h`}>{title}</Heading>
         {intro && <p className="m-0 max-w-[640px] text-[18px] leading-[1.55] text-balance text-mut phone:text-[16px]">{intro}</p>}
         <div className="mt-6 w-full phone:mt-3">{children}</div>
@@ -54,14 +54,10 @@ function TextLink({ href, children }: { href: string; children: ReactNode }) {
 
 /* ---- 1. facts strip ---- */
 const FACTS = [
-  { t: "Detection is math, no AI call per answer",
-    d: "Answers are compared with your bot's normal answers as numbers, on our own server. An AI model only writes the incident note and spot-checks a small sample." },
-  { t: "One incident, not a flood",
-    d: "Answers that change together become one incident. Slack gets at most three messages about it: opened, escalated, resolved." },
-  { t: "Proof attached",
-    d: "Every incident shows the changed answers next to normal ones, with the numbers behind each finding, so you can check it yourself." },
-  { t: "Yours only",
-    d: "Sign in with GitHub. Only your account lists your bots; a bot's key also opens its dashboard, so keep it private." },
+  "Free and open source (MIT)",
+  "Detection is math. No AI call per answer.",
+  "At most 3 Slack messages per incident",
+  "Incident notes show the answers that changed",
 ];
 
 function Facts() {
@@ -70,9 +66,8 @@ function Facts() {
       <h2 id="facts-h" className="sr-only">What ShiftLens does differently</h2>
       <ul className="mx-auto m-0 grid max-w-[1160px] list-none grid-cols-4 gap-4 p-0 max-[1100px]:grid-cols-2 phone:grid-cols-1">
         {FACTS.map(f => (
-          <li key={f.t} className={`${CARD} p-6 text-left`}>
-            <h3 className="m-0 font-disp text-[19px] leading-[1.25] font-semibold tracking-[-.015em]">{f.t}</h3>
-            <p className="mt-2.5 mb-0 text-[15px] leading-[1.55] text-mut">{f.d}</p>
+          <li key={f} className={`${CARD} flex items-center p-6 text-left`}>
+            <h3 className="m-0 font-disp text-[19px] leading-[1.3] font-semibold tracking-[-.015em]">{f}</h3>
           </li>
         ))}
       </ul>
@@ -80,15 +75,18 @@ function Facts() {
   );
 }
 
-/* ---- 2. how it works, told with the demo bot ---- */
+/* ---- 2. how it works ---- */
 const STEPS = [
-  { n: "01", t: "It learns what normal looks like",
-    d: <>The Volt Electronics support bot (a demo bot fed with recorded answers) sends every answer with <code className="font-mono text-[.92em]">shiftlens.auto()</code>. After 30 answers ShiftLens starts flagging; by 12 Nov it knew the bot well enough to open incidents and post to Slack.</> },
-  { n: "02", t: "Then a prompt change goes live",
-    d: <>On 12 Nov prompt v2 went live and every answer carried a Winter Sale promotion. After the first 10 answers on v2: similarity to the old answers 0.87 (normal 0.95 or more), answers alike 0.79 (normal 0.60 or less), median length 206 to 313 characters.</> },
-  { n: "03", t: "You get one incident, with the reason",
-    d: <>Incident #9 opened (SEV2) with one Slack message: likely cause prompt change, confidence 0.90, three findings and the example answers behind them. It was resolved the same day, with 2 Slack messages in all.</> },
+  { n: "01", t: "Add two lines to your bot",
+    d: <>Install the SDK and call <code className="font-mono text-[.92em]">shiftlens.auto()</code>. After about 30 answers it knows your bot's usual answers.</> },
+  { n: "02", t: "Change a prompt or a model",
+    d: <>ShiftLens compares the first 10 answers on the new version with the answers from before.</> },
+  { n: "03", t: "See which answers changed",
+    d: <>If they differ, it opens one incident, names the likely cause and lists the answers.</> },
 ];
+
+// The demo video shows the old landing page: hidden until it is re-recorded.
+const SHOW_VIDEO = false;
 
 function DemoVideo() {
   const [play, setPlay] = useState(false);
@@ -121,8 +119,7 @@ function DemoVideo() {
 
 function HowItWorks() {
   return (
-    <Section id="how" label="how it works" title="One real prompt change, start to finish."
-      intro="Everything here happened on the live demo bot. You can open the same incident yourself.">
+    <Section id="how" title="How it works">
       <ol className="m-0 grid list-none grid-cols-3 gap-4 p-0 text-left max-[1000px]:grid-cols-1">
         {STEPS.map(s => (
           <li key={s.n} className={`${CARD} p-7 phone:p-6`}>
@@ -132,7 +129,10 @@ function HowItWorks() {
           </li>
         ))}
       </ol>
-      <DemoVideo />
+      <p className="mx-auto mt-6 mb-0 max-w-[640px] text-[16px] leading-[1.55] text-mut">
+        Example from the demo bot: after prompt v2, every answer added a Winter Sale promotion.
+      </p>
+      {SHOW_VIDEO && <DemoVideo />}
     </Section>
   );
 }
@@ -140,47 +140,59 @@ function HowItWorks() {
 /* ---- 3. what an incident looks like ---- */
 function IncidentShot() {
   return (
-    <Section id="incident" label="the incident page" title="What you see when it fires." wide
-      intro="Incident #9 in the live demo: the investigation note on the left, the changed answers next to normal ones on the right.">
+    <Section id="incident" label="the incident page" title="An incident from the demo bot" wide
+      intro="Prompt v2 made the Volt support bot add a sale promotion to every answer. This is the page ShiftLens opened for it.">
       <figure className={`${CARD} m-0 overflow-hidden p-2`}>
         <picture>
           <source media="(max-width: 700px)" srcSet="landing/app-incident-note.webp" width={560} height={521} />
           <source srcSet="landing/app-incident-720.webp 720w, landing/app-incident.webp 1440w" sizes="(max-width: 1240px) 92vw, 1144px" width={1440} height={900} />
           <img src="landing/app-incident.webp" width={1440} height={900} loading="lazy" decoding="async"
             className="block h-auto w-full rounded-[14px]"
-            alt="Incident #9 on the demo bot: SEV2, resolved, opened 12 Nov. The investigation note says prompt_change with confidence 0.90, 'Prompt version v2 adds unwanted promotional content to answers', with three findings, a suggested check and example requests. Next to it, answers from prompt v2 that open with a Winter Sale promotion, beside normal answers from v1." />
+            alt="Incident #9 on the demo bot: SEV2, resolved. The investigation note says prompt_change with confidence 0.90, 'Prompt version v2 adds unwanted promotional content to answers', with three findings, a suggested check and example requests. Next to it, answers from prompt v2 that open with a Winter Sale promotion, beside normal answers from v1." />
         </picture>
       </figure>
-      <p className="mt-6 mb-0"><TextLink href={`${LINKS.demo}#/incidents/9`}>Open incident #9 in the live demo</TextLink></p>
+      <p className="mt-6 mb-0"><TextLink href={`${LINKS.demo}#/incidents/9`}>Open this incident in the live demo</TextLink></p>
     </Section>
   );
 }
 
-/* ---- 4. scorecard ---- */
-const SCORES = [
-  { n: "7 of 8", t: "causes named right", d: "\"not sure\" counts as right where the cause can't be known" },
-  { n: "0 of 2", t: "false incidents on normal traffic", d: "more normal answers; a harmless version bump" },
-  { n: "10", t: "answers to catch a prompt change", d: "when the bot sends prompt_version" },
+/* ---- 4. scorecard (docs/SCORECARD.md, seed 1) ---- */
+const CATCHES = [
+  "A prompt change, when you send prompt_version: found after 10 answers, cause named.",
+  "A model swap, when you send model_version: found after 30 answers, cause named.",
+  "The same prompt change with no version sent: found after 24 answers, cause \"unknown\".",
+  "A prompt and a model change at the same time: found after 9 answers, cause \"unknown\".",
+  "Deflecting answers creeping in slowly: found after 15 answers, cause \"unknown\".",
 ];
+const MISSES = [
+  "A shift in what users ask about: found after 4 answers, but the cause came out \"unknown\" instead of a topic shift.",
+  "A change while the bot is still learning: it learns the changed answers as usual.",
+  "Factual errors: change detection does not check facts. Spot-checks catch some, on a sample, when you send your documents.",
+];
+
+function ScoreList({ title, items }: { title: string; items: readonly string[] }) {
+  return (
+    <div className={`${CARD} p-7 text-left phone:p-6`}>
+      <h3 className="m-0 font-disp text-[22px] leading-[1.2] font-semibold tracking-[-.02em]">{title}</h3>
+      <ul className="mt-4 mb-0 flex list-disc flex-col gap-2.5 pl-5 text-[15.5px] leading-[1.55] text-mut marker:text-acc">
+        {items.map(t => <li key={t}>{t}</li>)}
+      </ul>
+    </div>
+  );
+}
 
 function Scorecard() {
   return (
-    <Section id="scorecard" label="scorecard" title="Measured, misses included."
-      intro="8 scripted scenarios replayed through the production code: 300 normal answers, then 100 changed ones. One seed, so these are single runs, not rates.">
-      <ul className="m-0 grid list-none grid-cols-3 gap-4 p-0 phone:grid-cols-1">
-        {SCORES.map(s => (
-          <li key={s.n} className={`${CARD} p-7 phone:p-6`}>
-            <p className="m-0 font-disp text-[52px] leading-none font-semibold tracking-[-.04em] phone:text-[44px]">{s.n}</p>
-            <p className="mt-3 mb-0 text-[16px] font-medium">{s.t}</p>
-            <p className="mt-1.5 mb-0 text-[14.5px] leading-[1.5] text-mut">{s.d}</p>
-          </li>
-        ))}
-      </ul>
-      <p className="mx-auto mt-6 mb-0 inline-flex max-w-full flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-[20px] bg-chip px-5 py-3 text-[15px] leading-[1.5]">
-        <span className="font-mono text-[12.5px] font-medium text-acc">weak spot</span>
-        <span>topic shift: caught after 4 answers, but the note said "unknown".</span>
+    <Section id="scorecard" label="scorecard" title="What it catches and what it misses">
+      <div className="grid grid-cols-2 gap-4 max-[1000px]:grid-cols-1">
+        <ScoreList title="Catches" items={CATCHES} />
+        <ScoreList title="Misses" items={MISSES} />
+      </div>
+      <p className="mx-auto mt-6 mb-0 max-w-[720px] text-[15px] leading-[1.55] text-mut">
+        Tested on 8 scripted scenarios, one run each. It was right in 7: it named the cause in 2, said "unknown"
+        in the 3 where the data can't tell the cause, and opened no incident in the 2 quiet runs.
       </p>
-      <p className="mt-6 mb-0"><TextLink href={LINKS.scorecard}>Full scorecard, including the misses</TextLink></p>
+      <p className="mt-4 mb-0"><TextLink href={LINKS.scorecard}>Full results</TextLink></p>
     </Section>
   );
 }
@@ -197,8 +209,8 @@ const DATA = [
 
 function YourData() {
   return (
-    <Section id="data" label="your data" title="Your data, in plain words." wide
-      intro="Only what is true today. The privacy page has every detail.">
+    <Section id="data" label="your data" title="What happens to your data" wide
+      intro="What is stored, who can see it and how to delete it. The privacy page has every detail.">
       <dl className="m-0 grid grid-cols-3 gap-4 text-left max-[1000px]:grid-cols-2 phone:grid-cols-1">
         {DATA.map(x => (
           <div key={x.t} className={`${CARD} p-6`}>
@@ -214,25 +226,25 @@ function YourData() {
 
 /* ---- 6. FAQ ---- */
 const FAQ: { q: string; a: ReactNode }[] = [
-  { q: "What do I need to add to my bot?",
-    a: <>Two lines of Python: <code className="font-mono text-[.92em]">import shiftlens</code> and <code className="font-mono text-[.92em]">shiftlens.auto()</code>, which track every OpenAI or Groq chat completion. Other clients call <code className="font-mono text-[.92em]">shiftlens.track(question, answer)</code> or send one HTTP request. Sending <code className="font-mono text-[.92em]">prompt_version</code> and <code className="font-mono text-[.92em]">model_version</code> lets it name the change instead of saying "something changed".</> },
-  { q: "How many answers before it starts working?",
-    a: <>Day-1 checks (empty answers, refusals, error text, off-topic answers) work from the first answer. Change detection needs 30 answers to learn what normal looks like, and Slack messages and investigations start once the bot is ready: the threshold is stable and traffic spans 2 hours. You can import past answers to skip the wait.</> },
+  { q: "What do I add to my bot?",
+    a: <>Two lines: <code className="font-mono text-[.92em]">import shiftlens</code> and <code className="font-mono text-[.92em]">shiftlens.auto()</code>. That covers OpenAI and Groq chat calls, and sends the model name as <code className="font-mono text-[.92em]">model_version</code>. For anything else, call <code className="font-mono text-[.92em]">shiftlens.track(question, answer)</code> or send one HTTP request. If you also send <code className="font-mono text-[.92em]">prompt_version</code> with <code className="font-mono text-[.92em]">track()</code>, it can tell you which change likely caused the shift.</> },
+  { q: "How long before it works?",
+    a: <>Checks for refusals, error text, repeated or garbled text and off-topic answers run from the first answer. Change detection needs at least 30 answers sent over at least 2 hours, and longer if your bot's answers vary a lot. You can import old answers to skip the wait.</> },
   { q: "Does it detect hallucinations?",
-    a: <>No. It notices when your bot's answers change compared with its own normal answers, and shows the answers that changed. A small sample of answers is also spot-checked against the question (and your documents, if you send them); those checks say "likely", never "wrong".</> },
+    a: <>No. It tells you when answers changed compared with your bot's usual answers, and shows which ones. It also spot-checks a sample of answers against the question, and against your documents if you send them. Those results say "likely", never "wrong".</> },
   { q: "What does it cost?",
-    a: <>Nothing. It runs on free tiers, with caps instead of bills: at most 20 investigations a day in total and 30 spot-checks per bot a day. The free server sleeps outside 09:00 to 21:00 IST, so the first request after that takes about a minute.</> },
-  { q: "Where does my data go, and who can see it?",
-    a: <>The answers you send are stored in ShiftLens's database (Supabase, Singapore) so an incident can show the exact answers, and the person who runs ShiftLens can technically read them. A bot's data is visible only to its account or to someone with its key. Investigations and spot-checks send some answers to Groq; the <a href="privacy/" className="text-acc underline underline-offset-4">privacy page</a> has the details.</> },
-  { q: "What happens when it can't tell the cause?",
-    a: <>The note says so: the cause is "unknown", and it still lists what changed, with the answers as evidence. The AI writing the note can lower the confidence the rules computed but never raise it, and claims it can't back with real evidence are dropped. If the AI provider is unavailable you get a rules-only note.</> },
+    a: <>Nothing. It runs on free tiers, so there are limits: 20 investigations a day across all bots and 30 spot-checks per bot a day. The server sleeps outside 09:00 to 21:00 IST, and the first request after that takes about a minute.</> },
+  { q: "Who can see my data?",
+    a: <>Your bot's questions and answers are stored in the ShiftLens database so incidents can show them. In the app, only your account or someone with your bot's key can see a bot's data. The person who runs ShiftLens can read the database. Investigations and spot-checks send some answers to Groq. The <a href="privacy/" className="text-acc underline underline-offset-4">privacy page</a> has the details.</> },
+  { q: "What if it can't find the cause?",
+    a: <>It says "unknown" and still lists what changed, with the answers. The AI that writes the note can lower the confidence score but can't raise it. If the AI provider is down, you get a note written by rules only.</> },
   { q: "How is this different from tracing and eval tools?",
-    a: <>Tracing tools record each call so you can inspect it; eval tools score answers against tests you write. ShiftLens learns what your bot's normal answers look like from live traffic and tells you when that changes, and why. It can run next to either.</> },
+    a: <>Tracing tools record every call so you can look inside it. Eval tools score answers against tests you write. ShiftLens needs no tests. It learns from live traffic and tells you when the answers change. You can run it next to either.</> },
 ];
 
 function Faq() {
   return (
-    <Section id="faq" label="faq" title="Questions, answered.">
+    <Section id="faq" label="faq" title="Questions">
       <div className="mx-auto flex max-w-[820px] flex-col gap-3 text-left">
         {FAQ.map(f => (
           <details key={f.q} className={`${CARD} group px-6 open:pb-5 phone:px-5`}>
@@ -256,8 +268,9 @@ function Closing() {
     <section aria-labelledby="close-h" className={`${PAD} pt-10 pb-24 phone:pb-16`}>
       <div className={`${CARD} mx-auto flex max-w-[1000px] flex-col items-center gap-5 px-8 py-16 text-center phone:px-4 phone:py-12`}>
         <h2 id="close-h" className="m-0 max-w-[700px] font-disp text-[48px] leading-[1.08] font-semibold tracking-[-.035em] text-balance phone:text-[30px]">
-          Catch the next prompt change <span className="text-acc">before your users do.</span>
+          Try it on your own bot.
         </h2>
+        <p className="m-0 text-[18px] leading-[1.55] text-mut phone:text-[16px]">Two lines of Python. Free.</p>
         <div className="mt-2 flex items-center gap-3 phone:w-full phone:flex-col phone:items-stretch phone:gap-2.5">
           <a href={LINKS.demo}
             className="flex h-[54px] items-center gap-2.5 rounded-full bg-ink px-[26px] text-[16px] font-semibold text-bg hover:text-bg hover:opacity-90 phone:h-[52px] phone:justify-center">

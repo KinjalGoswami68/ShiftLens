@@ -3,8 +3,8 @@
 //   _register), for a script called support_bot.py. The bot name is "<script> on <computer>";
 //   "my-laptop" and /home/you stand in for the visitor's computer name and home folder.
 // - prompt change, investigation, slack: the recorded demo incident on the Volt Electronics
-//   support bot (incident #9 and investigation #13, 12 nov). Every number is the real one.
-//   Plain words around the numbers; dates only, never clock times.
+//   support bot (incident #9 and investigation #13). Every number is the real one.
+//   Plain words around the numbers; no dates or clock times anywhere on the landing page.
 // `phone` is a shorter version of a line for screens up to 700 px (the comparison lines).
 
 /** Colour of a line or a piece of one: c = ink, d = muted, k = accent, ok, bad. */
@@ -37,8 +37,8 @@ export const TABS: readonly Tab[] = [
   {
     id: "change", label: "prompt change",
     lines: [
-      { text: "12 nov   a new prompt went live: prompt_version v1 to v2", cls: "d",
-        phone: "12 nov   new prompt: v1 to v2" },
+      { text: "a new prompt went live: prompt_version v1 to v2", cls: "d",
+        phone: "new prompt: v1 to v2" },
       { text: "comparing the first 10 answers on v2 with the earlier ones", cls: "c",
         phone: "comparing the first 10 answers on v2" },
       { text: "●●●●●●●●●●  10 / 10", cls: "bad" },
@@ -59,8 +59,8 @@ export const TABS: readonly Tab[] = [
   {
     id: "note", label: "investigation",
     lines: [
-      { text: "Investigation #13, Volt Electronics support bot, 12 nov", cls: "d",
-        phone: "Investigation #13, 12 nov" },
+      { text: "Investigation #13, Volt Electronics support bot", cls: "d",
+        phone: "Investigation #13" },
       { text: [["likely cause  ", "d"], ["prompt change", "c"], ["   confidence  ", "d"], ["0.90 (high)", "c"]],
         phone: [["cause  ", "d"], ["prompt change", "c"], ["  confidence  ", "d"], ["0.90", "c"]] },
       blank,
@@ -76,7 +76,7 @@ export const TABS: readonly Tab[] = [
   {
     id: "slack", label: "slack",
     lines: [
-      { text: [["ShiftLens", "c"], ["  app, 12 nov", "d"]] },
+      { text: [["ShiftLens", "c"], ["  app", "d"]] },
       { text: "Incident #9 opened (SEV2): Volt Electronics support bot", cls: "bad" },
       { text: "- new version answers differently", cls: "c" },
       blank,
