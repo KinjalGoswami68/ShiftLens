@@ -1,9 +1,15 @@
 """ShiftLens client: send each chatbot exchange to ShiftLens without slowing the bot.
 
     import shiftlens
-    shiftlens.auto()          # track every OpenAI / Groq chat completion from here on
+    shiftlens.auto(prompt_version="v1")   # track every OpenAI / Groq chat completion from here on
     # or, by hand:
     shiftlens.track(prompt, response, model_version="gpt-oss-20b", context=rag_text)
+
+prompt_version names your current prompt: change it ("v2") when you change the prompt, and
+ShiftLens compares the first answers on the new version with the ones before. Without it (or if
+you forget to change it), a prompt change is only found by the slower drift detection, and the
+incident's cause says "unknown" instead of "prompt change". The model name is sent as
+model_version by itself. SHIFTLENS_PROMPT_VERSION sets it from the environment instead.
 
 No key needed: the first run registers a bot, saves its key in ~/.shiftlens/config.json and
 prints the dashboard link (never the key). Or set SHIFTLENS_API_KEY (do that in containers
@@ -17,7 +23,7 @@ is used by the server for a spot-check and never stored.
 import json, os, queue, socket, sys, threading, time, urllib.error, urllib.request, uuid
 from pathlib import Path
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 APP_URL = "https://shiftlens.pages.dev/app/"
 MAX_QUEUE = 1000          # answers waiting to be sent; beyond this they are dropped and counted
 CONTEXT_MAX = 8000        # characters of context sent per answer
@@ -25,7 +31,9 @@ CONTEXT_MAX = 8000        # characters of context sent per answer
 # SENTINELAI_* are the names from before the rename (2026-11-11), still read as a fallback.
 _cfg = {"api_key": os.environ.get("SHIFTLENS_API_KEY") or os.environ.get("SENTINELAI_API_KEY"),
         "url": os.environ.get("SHIFTLENS_URL") or os.environ.get("SENTINELAI_URL") or "https://sentinelai-qqph.onrender.com",
-        "timeout": 60, "retry_after": 10}   # covers a ~60-90 s cold start of a sleeping free server
+        "timeout": 60, "retry_after": 10,   # covers a ~60-90 s cold start of a sleeping free server
+        "prompt_version": None}             # set by auto(prompt_version=...) or SHIFTLENS_PROMPT_VERSION
+VERSION_MAX = 128                           # the server's limit for prompt_version
 _q = queue.Queue(maxsize=MAX_QUEUE)
 _ready = threading.Event()                   # set once a key is known
 _lock = threading.Lock()
@@ -145,13 +153,26 @@ def _work():
             _q.task_done()
 
 
+def _clean_version(v):
+    v = "" if v is None else str(v).strip()
+    return v[:VERSION_MAX] or None
+
+
+def _prompt_version():
+    """auto(prompt_version=...) if given, else SHIFTLENS_PROMPT_VERSION, else None."""
+    return _cfg["prompt_version"] or _clean_version(os.environ.get("SHIFTLENS_PROMPT_VERSION"))
+
+
 def track(prompt, response, context=None, **meta):
     """Queue one exchange; returns at once and never raises. meta: request_id, prompt_version,
     model_version, status, latency_ms, session_id, quality_score. context: documents the answer
-    should be grounded in (used for a spot-check, never stored)."""
+    should be grounded in (used for a spot-check, never stored). Without prompt_version here,
+    the one from auto(prompt_version=...) or SHIFTLENS_PROMPT_VERSION is sent."""
     try:
         if not _state["inited"]:
             init()
+        if meta.get("prompt_version") is None:
+            meta["prompt_version"] = _prompt_version()
         payload = {"prompt": "" if prompt is None else str(prompt), "response": "" if response is None else str(response),
                    "request_id": str(uuid.uuid4()), **{k: v for k, v in meta.items() if v is not None}}
         if context:
@@ -253,6 +274,22 @@ def _delta_of(chunk):
         return ""
 
 
+def _asks_for_tools(result):
+    """True when the model's reply asks for tool calls: that reply is a step, not the answer to
+    the user (sending it would store an empty or half answer)."""
+    try:
+        return bool(result.choices[0].message.tool_calls)
+    except Exception:
+        return False
+
+
+def _delta_asks_for_tools(chunk):
+    try:
+        return bool(chunk.choices[0].delta.tool_calls)
+    except Exception:
+        return False
+
+
 def _record(kwargs, answer, t0, model=None, status="ok"):
     try:
         track(_prompt_of(kwargs), answer, model_version=kwargs.get("model") or model,
@@ -265,11 +302,17 @@ class _Stream:
     """Passes every chunk through unchanged; records the joined text when the stream ends."""
     def __init__(self, inner, kwargs, t0):
         self._inner, self._kwargs, self._t0, self._parts, self._done = inner, kwargs, t0, [], False
+        self._tools = False
+
+    def _take(self, chunk):
+        self._parts.append(_delta_of(chunk))
+        self._tools = self._tools or _delta_asks_for_tools(chunk)
 
     def _finish(self):
         if not self._done:
             self._done = True
-            _record(self._kwargs, "".join(self._parts), self._t0)
+            if not self._tools:          # a tool-call reply is a step, not an answer
+                _record(self._kwargs, "".join(self._parts), self._t0)
 
     def __iter__(self):
         return self
@@ -280,7 +323,7 @@ class _Stream:
         except StopIteration:
             self._finish()
             raise
-        self._parts.append(_delta_of(chunk))
+        self._take(chunk)
         return chunk
 
     def __aiter__(self):
@@ -292,7 +335,7 @@ class _Stream:
         except StopAsyncIteration:
             self._finish()
             raise
-        self._parts.append(_delta_of(chunk))
+        self._take(chunk)
         return chunk
 
     def __enter__(self):
@@ -324,7 +367,8 @@ def _wrap_sync(orig):
                 return _Stream(iter(result) if not hasattr(result, "__next__") else result, kwargs, t0)
             except Exception:
                 return result
-        _record(kwargs, _answer_of(result), t0, model=getattr(result, "model", None))
+        if not _asks_for_tools(result):      # a tool-call reply is a step, not an answer
+            _record(kwargs, _answer_of(result), t0, model=getattr(result, "model", None))
         return result
     create.__shiftlens__ = True
     create.__wrapped__ = orig
@@ -344,17 +388,22 @@ def _wrap_async(orig):
                 return _Stream(result, kwargs, t0)
             except Exception:
                 return result
-        _record(kwargs, _answer_of(result), t0, model=getattr(result, "model", None))
+        if not _asks_for_tools(result):
+            _record(kwargs, _answer_of(result), t0, model=getattr(result, "model", None))
         return result
     create.__shiftlens__ = True
     create.__wrapped__ = orig
     return create
 
 
-def auto(**init_kwargs):
+def auto(prompt_version=None, **init_kwargs):
     """Track every chat completion of the OpenAI and Groq Python clients (sync, async,
-    streaming). Libraries that are not installed are skipped. Returns what was patched."""
+    streaming). Libraries that are not installed are skipped. Returns what was patched.
+    prompt_version: name of your current prompt ("v1"); change it when you change the prompt.
+    Calling auto() again with a new value switches to it."""
     import importlib
+    if prompt_version is not None:
+        _cfg["prompt_version"] = _clean_version(prompt_version)
     init(**init_kwargs)
     for lib in ("openai", "groq"):
         try:

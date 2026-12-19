@@ -8,8 +8,17 @@ pip install shiftlens
 
 ```python
 import shiftlens
-shiftlens.auto()      # every OpenAI / Groq chat completion is tracked from here on
+shiftlens.auto(prompt_version="v1")   # every OpenAI / Groq chat completion is tracked from here on
 ```
+
+**`prompt_version`** names your current prompt. Change it (`"v2"`) in the same commit that
+changes the prompt. Once the bot is ready, ShiftLens compares the first 10 answers on the new version with the
+answers before it (again after 30), and if they differ the incident says the likely cause is a
+prompt change. If you don't set it, or forget to change it with the prompt, a prompt change is
+only found by the slower drift detection (in the scorecard: 24 answers instead of 10) and the
+cause says "unknown". The model name is sent as `model_version` by itself, so model changes are
+checked the same way without extra code. `SHIFTLENS_PROMPT_VERSION` in the environment does the
+same as the argument (the argument wins).
 
 That's all. The first run registers a bot, saves its key in `~/.shiftlens/config.json` and
 prints the dashboard link (never the key). In containers without a persistent home folder, set
