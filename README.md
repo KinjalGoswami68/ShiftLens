@@ -63,7 +63,7 @@ call — see [docs/API.md](docs/API.md).
    call (Groq `openai/gpt-oss-120b`, free tier) writes the note. Every claim must cite an
    evidence id, invented ids are dropped, and the LLM can lower the confidence the rules
    computed but never raise it. If Groq is unavailable you get a rules-only note.
-4. **Alert.** Signals become one incident with at most 3 Slack messages: opened (with the
+4. **Alert.** Signals become one incident with at most 3 alert messages (Slack or Discord): opened (with the
    note), escalated, resolved. It resolves after 30 quiet minutes.
 
 ### From the first answer
@@ -78,7 +78,7 @@ The detector needs a baseline, but some problems don't:
   is it supported by your documents? The context is used for the check and never stored.
 - **Baseline review:** when the bot becomes ready, the answers it learned from are checked once
   ("12% of them are refusals. Intended?"), so a bad start isn't silently learned as normal.
-- **Daily digest** at 20:30 IST, and **your own Slack channel** per bot (`POST /bot/slack`).
+- **Daily digest** at 20:30 IST, and **your own Slack or Discord channel** per bot (`POST /bot/alerts`).
   Without one, a bot is dashboard-only.
 - **Optional extra checks (off by default):** full-coverage checks of every answer sent with
   context, names for new question topics, and a weekly plain-language report, on open models at

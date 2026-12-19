@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 import psycopg2
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Literal, Optional
 import hashlib
 from starlette.concurrency import run_in_threadpool
 import re
@@ -46,6 +46,8 @@ from database import (
     get_baseline_review,
     get_slack_webhook,
     set_slack_webhook,
+    get_alert_destination,
+    set_alert_destination,
     get_past_investigations,
     fetch_window,
     record_llm_usage, llm_usage_today,
@@ -95,6 +97,7 @@ from database import (
     list_account_events,
 )
 from alerts import send_slack_text
+import alerts as alert_send
 import auth
 import secretbox
 import incidents
@@ -228,7 +231,7 @@ app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["G
 
 
 # The cross-origin writes the Pages site needs; every other write stays same-origin only.
-CORS_WRITE_PATHS = re.compile(r"^/(register|try|bot/slack|incidents/\d+/ask|demo/volt/incidents/\d+/ask)$")
+CORS_WRITE_PATHS = re.compile(r"^/(register|try|bot/slack|bot/alerts|bot/alerts/test|incidents/\d+/ask|demo/volt/incidents/\d+/ask)$")
 
 
 @app.middleware("http")
@@ -961,39 +964,54 @@ SWEEP_SECONDS   = int(os.environ.get("INCIDENT_SWEEP_SECONDS", "120"))
 SEV_LABEL       = {1: "SEV1", 2: "SEV2", 3: "SEV3"}
 
 
-# Slack routing (owner's decision, 2026-11-12): a bot's own webhook if it set one (M14 step 8);
-# else the owner's SLACK_WEBHOOK_URL for the owner's bots only (OWNER_COMPANY_IDS, Volt by
-# default); every other bot is dashboard only.
+# Alert routing. Phase 24: one destination per bot (Slack or Discord), set by the bot's owner; it
+# gets incidents, the daily digest, baseline reviews and the weekly report. Without one, the owner's
+# SLACK_WEBHOOK_URL for the owner's bots only (OWNER_COMPANY_IDS, Volt by default); every other bot
+# is dashboard only (owner's decision, 2026-11-12). At most 3 messages per incident, whatever the
+# destination (incidents.slack_allowed).
 OWNER_COMPANY_IDS = {int(x) for x in os.environ.get("OWNER_COMPANY_IDS", "12").split(",") if x.strip()}
-_webhooks = {}                      # company_id -> (url or None, fetched at); 60 s cache, memory only
+_webhooks = {}                      # company_id -> ((destination, url) or (None, None), fetched at); 60 s, memory only
 
 
-def _bot_webhook(company_id):
+def _bot_alerts(company_id):
     hit = _webhooks.get(company_id)
     if hit and time.monotonic() - hit[1] < 60:
         return hit[0]
     try:
         with connection() as conn:
-            url = get_slack_webhook(conn, company_id)
+            dest = get_alert_destination(conn, company_id)
     except Exception:
-        url = hit[0] if hit else None
-    _webhooks[company_id] = (url, time.monotonic())
-    return url
+        dest = hit[0] if hit else (None, None)
+    _webhooks[company_id] = (dest, time.monotonic())
+    return dest
+
+
+def _bot_webhook(company_id):
+    """The bot's own Slack webhook, if Slack is its destination (old callers)."""
+    dest, url = _bot_alerts(company_id)
+    return url if dest == "slack" else None
+
+
+def _alerts_view(company_id):
+    dest, url = _bot_alerts(company_id)
+    return {"slack": {"connected": dest == "slack", "ends_with": url[-4:] if dest == "slack" else None},
+            "alerts": {"destination": dest, "ends_with": url[-4:] if url else None,
+                       "available": list(ALERT_CHOICES)}}
 
 
 def _notify(company_id, text):
-    own = _bot_webhook(int(company_id))
-    if own:
-        return send_slack_text(text, webhook=own)
+    dest, url = _bot_alerts(int(company_id))
+    if dest:
+        return alert_send.send(dest, url, text)
     if int(company_id) in OWNER_COMPANY_IDS:
         return send_slack_text(text)
     return False
 
 
 def _notify_own(company_id, text):
-    """M15 weekly report: the bot's own Slack webhook only (never the owner's fallback)."""
-    own = _bot_webhook(int(company_id))
-    return send_slack_text(text, webhook=own) if own else False
+    """M15 weekly report: the bot's own destination only (never the owner's fallback)."""
+    dest, url = _bot_alerts(int(company_id))
+    return alert_send.send(dest, url, text) if dest else False
 
 
 def _incident_step(conn, company_id, alarms, signal, quality_only=False):
@@ -1223,14 +1241,77 @@ def _set_slack_for(company, webhook):
     return {"connected": bool(url), "ends_with": url[-4:] if url else None}
 
 
+ALERT_CHOICES = ("slack", "discord")
+ALERT_NAMES   = {"slack": "Slack", "discord": "Discord"}
+ALERT_HINT    = {"slack": "a Slack incoming-webhook URL (https://hooks.slack.com/services/...)",
+                 "discord": "a Discord webhook URL (https://discord.com/api/webhooks/...)"}
+_alert_tests  = HourlyLimiter(int(os.environ.get("ALERT_TESTS_PER_HOUR", "10")))   # per bot
+
+
+class AlertsBody(BaseModel):
+    destination: Optional[Literal["slack", "discord"]] = Field(
+        None, description="Where this bot's alerts go; null removes the destination.")
+    url: Optional[str] = Field(None, max_length=300, description="The destination's webhook URL.")
+
+
+def _set_alerts_for(company, destination, url):
+    """Choose where a bot's alerts go. A test message must arrive first, then the URL is stored
+    encrypted; the answer never contains it (last 4 characters only), and it is never logged."""
+    url = (url or "").strip() or None
+    if destination:
+        if not alert_send.valid_url(destination, url):
+            raise HTTPException(status_code=400, detail=f"That is not {ALERT_HINT[destination]}.")
+        if not secretbox.available():   # webhooks are stored encrypted only
+            raise HTTPException(status_code=503, detail="Connecting alerts is not available on this server yet.")
+        if not alert_send.send(destination, url,
+                               f"*ShiftLens is connected for {company['company_name']}.* Incidents, investigation "
+                               "notes and the daily digest for this bot will be posted here."):
+            raise HTTPException(status_code=400,
+                                detail=f"{ALERT_NAMES[destination]} did not accept a test message on that URL.")
+    with connection(scope=company.get("_scope")) as conn:
+        set_alert_destination(conn, company["id"], destination, url if destination else None)
+    _webhooks.pop(company["id"], None)
+    return {"destination": destination, "ends_with": url[-4:] if destination else None}
+
+
+def _test_alert_for(company):
+    """"Send test alert": one message to the saved destination (read fresh, not from the cache).
+    At most ALERT_TESTS_PER_HOUR per bot."""
+    key = f"bot:{company['id']}"
+    wait = _alert_tests.wait(key)
+    if wait:
+        raise _too_many(wait, "test alerts")
+    with connection(scope=company.get("_scope")) as conn:
+        dest, url = get_alert_destination(conn, company["id"])
+    if not dest:
+        raise HTTPException(status_code=409, detail="This bot has no alert destination yet.")
+    _alert_tests.record(key)
+    if not alert_send.send(dest, url, f"*Test alert from ShiftLens: {company['company_name']}.* "
+                                      "Incidents for this bot will be posted here like this message."):
+        raise HTTPException(status_code=502, detail=f"{ALERT_NAMES[dest]} did not accept the test message.")
+    return {"sent": True, "destination": dest}
+
+
+@app.post("/bot/alerts")
+def bot_alerts(data: AlertsBody, x_api_key: Optional[str] = Header(None)):
+    """Set (after a test message) or remove where this bot's alerts go."""
+    _require_api_key(x_api_key)
+    return _set_alerts_for(_authenticate(x_api_key), data.destination, data.url)
+
+
+@app.post("/bot/alerts/test")
+def bot_alerts_test(x_api_key: Optional[str] = Header(None)):
+    _require_api_key(x_api_key)
+    return _test_alert_for(_authenticate(x_api_key))
+
+
 @app.get("/bot/health")
 def bot_health(x_api_key: Optional[str] = Header(None)):
     """State, threshold +/- margin, answer counts and flagged rate for the caller's bot, plus
-    whether it has its own Slack webhook (last 4 characters only; the demo route never says)."""
+    where its alerts go (last 4 characters of the URL only; the demo route never says)."""
     _require_api_key(x_api_key)
     company = _authenticate(x_api_key)
-    url = _bot_webhook(company["id"])
-    return {**_bot_health_for(company), "slack": {"connected": bool(url), "ends_with": url[-4:] if url else None}}
+    return {**_bot_health_for(company), **_alerts_view(company["id"])}
 
 
 @app.get("/incidents")
@@ -1586,8 +1667,7 @@ def me_revoke_key(bot_id: int, request: Request, authorization: Optional[str] = 
 @app.get("/me/bots/{bot_id}/health")
 def me_bot_health(bot_id: int, request: Request, authorization: Optional[str] = Header(None)):
     bot = _my_bot(_current_user(request, authorization), bot_id)
-    url = _bot_webhook(bot["id"])
-    return {**_bot_health_for(bot), "slack": {"connected": bool(url), "ends_with": url[-4:] if url else None}}
+    return {**_bot_health_for(bot), **_alerts_view(bot["id"])}
 
 
 @app.get("/me/bots/{bot_id}/incidents")
@@ -1614,6 +1694,16 @@ def me_bot_digests(bot_id: int, request: Request, authorization: Optional[str] =
 @app.post("/me/bots/{bot_id}/slack")
 def me_bot_slack(bot_id: int, data: SlackBody, request: Request, authorization: Optional[str] = Header(None)):
     return _set_slack_for(_my_bot(_current_user(request, authorization), bot_id), data.webhook)
+
+
+@app.post("/me/bots/{bot_id}/alerts")
+def me_bot_alerts(bot_id: int, data: AlertsBody, request: Request, authorization: Optional[str] = Header(None)):
+    return _set_alerts_for(_my_bot(_current_user(request, authorization), bot_id), data.destination, data.url)
+
+
+@app.post("/me/bots/{bot_id}/alerts/test")
+def me_bot_alerts_test(bot_id: int, request: Request, authorization: Optional[str] = Header(None)):
+    return _test_alert_for(_my_bot(_current_user(request, authorization), bot_id))
 
 
 @app.delete("/me/bots/{bot_id}")

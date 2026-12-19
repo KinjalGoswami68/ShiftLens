@@ -6,42 +6,80 @@ import { Button, Card, ErrorNotice, Load, PageTitle, StatTile, StateBadge } from
 
 const STATE_TEXT = {
   learning: "Collecting answers to learn what normal looks like. Nothing is flagged yet (needs 30 answers).",
-  provisional: "Answers are flagged on this dashboard, but no Slack alerts or investigations yet, until the threshold is stable and traffic spans 2 hours.",
-  ready: "Detection is on: incidents open, investigations run and Slack messages are sent.",
+  provisional: "Answers are flagged on this dashboard, but no alerts or investigations yet, until the threshold is stable and traffic spans 2 hours.",
+  ready: "Detection is on: incidents open, investigations run and alerts are sent.",
 };
 
-function SlackCard({ slack, onChange }: { slack: NonNullable<Health["slack"]>; onChange: () => void }) {
+type Dest = "slack" | "discord";
+const DEST: Record<Dest, { name: string; placeholder: string; help: string }> = {
+  slack: { name: "Slack", placeholder: "https://hooks.slack.com/services/…",
+    help: "Incoming-webhook URL (Slack: Apps → Incoming Webhooks)." },
+  discord: { name: "Discord", placeholder: "https://discord.com/api/webhooks/…",
+    help: "Webhook URL (Discord: channel settings → Integrations → Webhooks → New Webhook → Copy Webhook URL)." },
+};
+
+/** Where this bot's alerts go: one destination (Slack or Discord), a test message before saving,
+ *  "Send test alert" afterwards. The URL is never shown again (last 4 characters only). */
+function AlertsCard({ alerts, onChange }: { alerts: NonNullable<Health["alerts"]>; onChange: () => void }) {
+  const current = alerts.destination;
+  const [dest, setDest] = useState<Dest>(current ?? "slack");
+  const [editing, setEditing] = useState(!current);
   const [url, setUrl] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"" | "save" | "test">("");
   const [err, setErr] = useState<ApiError | null>(null);
-  const save = async (webhook: string | null) => {
-    setBusy(true); setErr(null);
-    try {
-      await request("/bot/slack", { method: "POST", body: { webhook }, key: getKey() });
-      setUrl(""); onChange();
-    } catch (e) { setErr(e instanceof ApiError ? e : new ApiError(0, String(e))); }
-    finally { setBusy(false); }
+  const [note, setNote] = useState("");
+  useEffect(() => { setEditing(!current); }, [current]);
+  const run = async (what: "save" | "test", fn: () => Promise<unknown>, done: string) => {
+    setBusy(what); setErr(null); setNote("");
+    try { await fn(); setNote(done); setUrl(""); onChange(); }
+    catch (e) { setErr(e instanceof ApiError ? e : new ApiError(0, String(e))); }
+    finally { setBusy(""); }
   };
-  const submit = (e: FormEvent) => { e.preventDefault(); void save(url.trim()); };
+  const save = (destination: Dest | null, u: string | null) => run("save",
+    () => request("/bot/alerts", { method: "POST", body: { destination, url: u }, key: getKey() }),
+    destination ? `Connected. A test message was posted to ${DEST[destination].name}.` : "Alerts removed. Incidents stay on this dashboard.");
+  const test = () => run("test", () => request("/bot/alerts/test", { method: "POST", key: getKey() }),
+    `Test alert sent to ${current ? DEST[current].name : ""}.`);
+  const submit = (e: FormEvent) => { e.preventDefault(); void save(dest, url.trim()); };
   return (
-    <Card title="Slack for this bot">
-      {slack.connected ? (
+    <Card title="Where alerts go">
+      {current && !editing ? (
         <div className="flex flex-wrap items-center gap-3">
           <span className="inline-flex items-center gap-2 text-sm"><i className="size-1.5 rounded-full bg-ok" aria-hidden />
-            Connected <span className="num text-muted">(webhook …{slack.ends_with})</span></span>
-          <Button variant="ghost" className="ml-auto" disabled={busy} onClick={() => void save(null)}>Disconnect</Button>
+            {DEST[current].name} <span className="num text-muted">(webhook …{alerts.ends_with})</span></span>
+          <span className="ml-auto flex flex-wrap gap-2">
+            <Button variant="primary" disabled={!!busy} onClick={() => void test()}>{busy === "test" ? "Sending…" : "Send test alert"}</Button>
+            <Button variant="ghost" disabled={!!busy} onClick={() => { setEditing(true); setNote(""); }}>Change</Button>
+            <Button variant="ghost" disabled={!!busy} onClick={() => void save(null, null)}>Remove</Button>
+          </span>
         </div>
       ) : (
-        <form onSubmit={submit} className="flex flex-col sm:flex-row gap-3 sm:items-end">
-          <label className="flex-1 min-w-0">
-            <span className="block text-sm text-muted mb-1.5">Incoming-webhook URL (Slack: Apps → Incoming Webhooks). Incidents and the daily digest go there; without it, they stay on this dashboard.</span>
-            <input value={url} onChange={e => setUrl(e.target.value)} type="url" autoComplete="off" spellCheck={false}
-                   placeholder="https://hooks.slack.com/services/…" className="w-full h-11 px-4 rounded-[10px] bg-raised border border-control text-text font-mono text-sm placeholder:text-subtle" />
-          </label>
-          <Button variant="primary" type="submit" disabled={busy || !url.trim()}>{busy ? "Testing…" : "Connect"}</Button>
+        <form onSubmit={submit} className="flex flex-col gap-3">
+          <fieldset className="m-0 p-0 border-0 flex flex-wrap gap-2">
+            <legend className="text-sm text-muted mb-1.5">Send incidents, the daily digest and reports to</legend>
+            {(Object.keys(DEST) as Dest[]).filter(d => alerts.available.includes(d)).map(d => (
+              <label key={d} className={`inline-flex items-center gap-2 h-10 px-4 rounded-full border text-sm cursor-pointer ${dest === d ? "border-text" : "border-control text-muted"}`}>
+                <input type="radio" name="dest" value={d} checked={dest === d} onChange={() => setDest(d)} className="accent-current" />
+                {DEST[d].name}
+              </label>
+            ))}
+          </fieldset>
+          <div className="flex flex-col sm:flex-row gap-3 sm:items-end">
+            <label className="flex-1 min-w-0">
+              <span className="block text-sm text-muted mb-1.5">{DEST[dest].help}</span>
+              <input value={url} onChange={e => setUrl(e.target.value)} type="url" autoComplete="off" spellCheck={false}
+                     placeholder={DEST[dest].placeholder} className="w-full h-11 px-4 rounded-[10px] bg-raised border border-control text-text font-mono text-sm placeholder:text-subtle" />
+            </label>
+            <Button variant="primary" type="submit" disabled={!!busy || !url.trim()}>{busy === "save" ? "Testing…" : "Connect"}</Button>
+            {current && <Button variant="ghost" type="button" disabled={!!busy} onClick={() => setEditing(false)}>Cancel</Button>}
+          </div>
         </form>
       )}
-      <p className="text-xs text-subtle mt-3 mb-0">We send a test message first. The URL is never shown again or logged.</p>
+      <p className="text-xs text-subtle mt-3 mb-0">
+        One destination per bot, at most 3 messages per incident. We send a test message before saving. The URL is stored
+        encrypted and never shown again or logged. Without a destination, incidents stay on this dashboard.
+      </p>
+      {note && <p role="status" className="text-sm text-ok mt-3 mb-0">{note}</p>}
       {err && <div className="mt-3"><ErrorNotice error={err} /></div>}
     </Card>
   );
@@ -162,7 +200,7 @@ export default function BotHealth() {
             <DigestCard />
             {h.checks && <ChecksCard c={h.checks} />}
             {h.weekly && <WeeklyCard w={h.weekly} />}
-            {!isDemo() && h.slack && <SlackCard slack={h.slack} onChange={() => q.reload(true)} />}
+            {!isDemo() && h.alerts && <AlertsCard alerts={h.alerts} onChange={() => q.reload(true)} />}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <StatTile label="Threshold (distance from normal)"
                 value={h.threshold === null ? "-" : <>{num(h.threshold)} <span className="text-md text-muted">± {num(h.threshold_margin)}</span></>}

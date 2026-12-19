@@ -28,6 +28,7 @@ ISS_BASE = "https://isolation-test.supabase.co"
 UA, UB = str(uuid.UUID(int=0xA)), str(uuid.UUID(int=0xB))
 SECRET_B = "secret-text-of-bot-B"          # appears only in bot B's rows
 HOOK_B = "https://hooks.slack.com/services/T0BBB/B0BBB/bbbbBBBBbbbbBBBB"
+DISCORD_A = "https://discord.com/api/webhooks/111111111111111111/aaaaAAAAaaaaAAAAaaaaAAAAaaaa"
 
 RESULTS = []          # (group, request, actor, expected, got, ok)
 
@@ -197,6 +198,8 @@ class AccountRoutes(Base):
             ("POST", f"/me/bots/{b}/incidents/{ib}/ask", {"question": "what changed?"}),
             ("GET", f"/me/bots/{b}/digests", None),
             ("POST", f"/me/bots/{b}/slack", {"webhook": None}),
+            ("POST", f"/me/bots/{b}/alerts", {"destination": None}),
+            ("POST", f"/me/bots/{b}/alerts/test", None),
             ("POST", f"/me/bots/{b}/key/rotate", None),
             ("POST", f"/me/bots/{b}/key/revoke", None),
             ("DELETE", f"/me/bots/{b}", None),
@@ -329,6 +332,8 @@ class KeyRoutes(Base):
         for path in ("/incidents", "/bot/health", "/bot/digests", "/dashboard"):
             self.check("bot key", "GET", path, "bot key of A (own data only)", k, {200})
         self.check("bot key", "POST", "/bot/slack", "bot key of A (own webhook only)", k, {200}, {"webhook": None})
+        self.check("bot key", "POST", "/bot/alerts", "bot key of A (own destination only)", k, {200}, {"destination": None})
+        self.check("bot key", "POST", "/bot/alerts/test", "bot key of A (A has no destination)", k, {409})
         self.check("bot key", "POST", "/ingest", "bot key of A (stores to A only)", k, {200},
                    {"prompt": "hello", "response": "hi", "request_id": "A-new"})
         self.check("bot key", "DELETE", "/company", "bot key of A (deletes A only)", k, {200})
@@ -457,6 +462,27 @@ class DatabaseLock(Base):
         import secretbox
         with self.assertRaises(Exception):          # bound to bot B: does not decrypt as another bot's
             secretbox.decrypt(raw, f"bot_settings.slack_webhook:{self.bots['A']}")
+
+    def test_discord_webhook_is_stored_encrypted_and_replaces_slack(self):
+        with self.db.connection() as c:
+            self.db.set_slack_webhook(c, self.bots["A"], "https://hooks.slack.com/services/T0AAA/B0AAA/aaaaAAAAaaaaAAAA")
+            self.db.set_alert_destination(c, self.bots["A"], "discord", DISCORD_A)
+            cur = c.cursor()
+            cur.execute("SELECT alert_destination, discord_webhook, slack_webhook FROM bot_settings WHERE company_id = %s",
+                        (self.bots["A"],))
+            dest, raw, slack = cur.fetchone()
+            got = self.db.get_alert_destination(c, self.bots["A"])
+        ok = dest == "discord" and raw.startswith("enc1:") and "discord.com" not in raw and slack is None
+        self.record("raw bot_settings.discord_webhook", "table editor view", "enc1:... (no URL), Slack cleared",
+                    f"{dest} {raw[:12]}... slack={slack}", ok)
+        self.assertTrue(ok)
+        self.assertEqual(got, ("discord", DISCORD_A))
+        import secretbox
+        with self.assertRaises(Exception):          # bound to bot A's Discord column
+            secretbox.decrypt(raw, f"bot_settings.discord_webhook:{self.bots['B']}")
+        with self.assertRaises(Exception):
+            secretbox.decrypt(raw, f"bot_settings.slack_webhook:{self.bots['A']}")
+        AccountRoutes.assert_b_untouched(self)
 
     def assert_denied(self, scope, sql, what, who):
         got = "allowed"

@@ -112,7 +112,7 @@ export default function IncidentDetail({ id }: { id: string }) {
                 <p className="text-muted mt-2 mb-0 text-sm">
                   <span title={exact(i.opened_at)}>Opened {when(i.opened_at)}</span>
                   {" · "}{i.status === "open" ? `${duration(i.opened_at, null)} so far` : <span title={exact(i.closed_at)}>lasted {duration(i.opened_at, i.closed_at)}</span>}
-                  {" · "}{i.signal_count} signal{i.signal_count === 1 ? "" : "s"} · {i.slack_messages} Slack message{i.slack_messages === 1 ? "" : "s"}
+                  {" · "}{i.signal_count} signal{i.signal_count === 1 ? "" : "s"} · {i.slack_messages} alert message{i.slack_messages === 1 ? "" : "s"}
                   {i.flapping && ` · reopened ${i.reopen_count}×`}
                 </p>
                 {i.reasons.length > 0 && <p className="text-sm text-subtle mt-1 mb-0">Why it opened: {i.reasons.map(x => noTimes(words(x))).join("; ")}</p>}

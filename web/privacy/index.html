@@ -25,7 +25,7 @@
       <ul>
         <li>Each answer your bot sends: the question, the answer, two embeddings computed on our own server, and the optional fields you send (request id, prompt and model version, status, latency). A session id is stored only as a hash.</li>
         <li>What ShiftLens works out from them: flags, incidents, investigation notes, check verdicts, daily digests and weekly reports.</li>
-        <li>Your bot's name, its API key as a hash (the key itself is shown once and never stored), and its Slack webhook if you add one (never shown again or logged).</li>
+        <li>Your bot's name, its API key as a hash (the key itself is shown once and never stored), and the Slack or Discord webhook you choose for alerts, stored encrypted (never shown again or logged).</li>
         <li>Never stored: the context (documents) you pass to <code>track(context=...)</code>, the text of questions you ask about an incident, and anything you paste into "Try without code".</li>
       </ul>
 
@@ -36,7 +36,7 @@
       <ul>
         <li><b>Groq</b> (open-weight models): example questions and answers for an incident's investigation note; for a sampled share of answers, the question, the answer and its context for a spot-check; questions you ask about an incident; and the answers you paste into "Try without code".</li>
         <li><b>Munito AI</b>, only when these extra checks are turned on: full-coverage checks send the question, the answer and its context; topic names send a few example questions; weekly reports send the week's numbers and the bot's name. Munito AI says it keeps no prompts or outputs and does not train on them.</li>
-        <li><b>Slack</b>: incident messages, digests and weekly reports, only to webhooks you or the site owner set.</li>
+        <li><b>Slack or Discord</b>: incident messages, digests and weekly reports, only to the webhook you chose for that bot, or the site owner's Slack for the owner's own bots.</li>
       </ul>
 
       <h2>Deleting</h2>

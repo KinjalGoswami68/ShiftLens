@@ -67,12 +67,32 @@ baseline review), but never open incidents, are never spot-checked and never pos
 unreachable and nothing was queued, so retrying the same batch is safe. Python:
 `shiftlens.import_history([(question, answer), ...])`.
 
+### POST /bot/alerts  (auth)  ·  POST /me/bots/{id}/alerts  (signed in)
+Where this bot's alerts go: one destination per bot.
+
+```
+{"destination": "discord", "url": "https://discord.com/api/webhooks/<id>/<token>"}
+{"destination": "slack",   "url": "https://hooks.slack.com/services/..."}
+{"destination": null}                      removes it: alerts stay on the dashboard
+```
+A test message is posted first and must succeed; then the URL is stored encrypted and the other
+destination's URL is cleared. Returns `{"destination", "ends_with"}` (last 4 characters only):
+the URL is never returned or logged. Incidents (at most 3 messages each: opened with the
+investigation note, escalated, resolved), the baseline review, the daily digest and the weekly
+report go there. Discord messages ping nobody (`allowed_mentions` is empty), and Slack's `*bold*`
+is sent as Discord's `**bold**`; a message over 2,000 characters is cut, with a pointer to the
+incident page. Errors: 400 wrong URL for the destination or the test message was refused, 422
+unknown destination, 503 the server has no data key.
+
+### POST /bot/alerts/test  (auth)  ·  POST /me/bots/{id}/alerts/test  (signed in)
+Posts one "Test alert from ShiftLens" message to the saved destination. `{"sent": true,
+"destination"}`; 409 no destination set, 502 the destination refused it, 429 after 10 tests per
+bot per hour.
+
 ### POST /bot/slack  (auth)
-`{"webhook": "https://hooks.slack.com/services/..."}` connects this bot's own Slack channel
-(a test message is posted first and must succeed); `{"webhook": null}` removes it. Returns
-`{"connected", "ends_with"}` (last 4 characters only): the URL is never returned or logged.
-Incidents, notes, the baseline review and the daily digest go to that channel. A bot without
-its own webhook is dashboard only.
+Older form, kept working: `{"webhook": "https://hooks.slack.com/services/..."}` is the same as
+`POST /bot/alerts` with destination `slack`; `{"webhook": null}` removes Slack (a Discord
+destination is left alone). Returns `{"connected", "ends_with"}`.
 
 ### DELETE /company  (auth)
 Deletes the caller's company and all its answers, alerts, incidents and investigations.
@@ -117,7 +137,8 @@ Returns `learning` (state, threshold), `after` (counts), `incident` (or null), `
  "last_answer_at": "...", "open_incidents": 0}
 ```
 Display the threshold as `threshold +/- threshold_margin (threshold_margin_pct%)`.
-Also `slack` (`{"connected", "ends_with"}`) and `baseline_review` (null until the bot is ready):
+Also `alerts` (`{"destination": "slack" | "discord" | null, "ends_with", "available"}`), `slack`
+(`{"connected", "ends_with"}`, older form: connected only when Slack is the destination) and `baseline_review` (null until the bot is ready):
 `{"created_at", "answers", "verdict" ("looks fine" | "check these"), "issues": [{"category",
 "count", "share", "examples" [request ids], "text"}], "spot_checks": {"checked", "likely_problems",
 "partly_supported"}}`. Only `not_supported` (with context), `does_not_answer` and

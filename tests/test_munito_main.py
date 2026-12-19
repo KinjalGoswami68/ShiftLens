@@ -24,12 +24,15 @@ class FakeConn:
 class Hooks(unittest.TestCase):
     def setUp(self):
         self.sent = []
-        names = ("connection", "get_slack_webhook", "send_slack_text", "get_learning", "bot_counts",
+        names = ("connection", "get_alert_destination", "send_slack_text", "get_learning", "bot_counts",
                  "get_baseline_review", "OWNER_COMPANY_IDS")
         self.orig = {n: getattr(main, n) for n in names}
+        self.orig_alert_slack = main.alert_send.send_slack_text
         main.connection = lambda *a, **k: FakeConn()
-        main.get_slack_webhook = lambda conn, cid: HOOK if cid == 41 else None
+        # phase 24: routing reads the bot's alert destination
+        main.get_alert_destination = lambda conn, cid: ("slack", HOOK) if cid == 41 else (None, None)
         main.send_slack_text = lambda text, webhook=None: self.sent.append((webhook, text)) or True
+        main.alert_send.send_slack_text = main.send_slack_text
         main.get_learning = lambda conn, cid: {"state": "ready"}
         main.bot_counts = lambda conn, cid: {"answers_total": 5, "answers_24h": 2}
         main.get_baseline_review = lambda conn, cid: None
@@ -39,6 +42,7 @@ class Hooks(unittest.TestCase):
     def tearDown(self):
         for n, f in self.orig.items():
             setattr(main, n, f)
+        main.alert_send.send_slack_text = self.orig_alert_slack
         main._webhooks.clear()
 
     def test_weekly_goes_to_the_bots_own_slack_only(self):

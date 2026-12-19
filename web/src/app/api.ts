@@ -20,6 +20,7 @@ export interface BotHealth {
   last_answer_at: string | null;
   open_incidents: number;
   slack?: { connected: boolean; ends_with: string | null };
+  alerts?: { destination: "slack" | "discord" | null; ends_with: string | null; available: ("slack" | "discord")[] };
   checks?: { hours: number;
     sampled: { checked: number; likely_problems: number; partly_supported: number };
     full_coverage: { on: boolean; checked: number; likely_problems: number; partly_supported: number } };

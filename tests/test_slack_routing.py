@@ -20,12 +20,15 @@ class FakeConn:
 class Slack(unittest.TestCase):
     def setUp(self):
         self.store, self.sent = {}, []
-        self.orig = {n: getattr(main, n) for n in ("connection", "set_slack_webhook", "get_slack_webhook",
+        self.orig = {n: getattr(main, n) for n in ("connection", "set_slack_webhook", "get_alert_destination",
                                                     "send_slack_text", "_authenticate", "OWNER_COMPANY_IDS")}
+        self.orig_alert_slack = main.alert_send.send_slack_text
         main.connection = lambda *a, **k: FakeConn()
         main.set_slack_webhook = lambda conn, cid, url: self.store.__setitem__(cid, url)
-        main.get_slack_webhook = lambda conn, cid: self.store.get(cid)
+        # phase 24: routing reads the destination setting; a stored Slack URL means destination "slack"
+        main.get_alert_destination = lambda conn, cid: ("slack", self.store[cid]) if self.store.get(cid) else (None, None)
         main.send_slack_text = lambda text, webhook=None: self.sent.append((webhook, text)) or True
+        main.alert_send.send_slack_text = main.send_slack_text
         main._authenticate = lambda key: {"id": 41, "company_name": "Acme bot"}
         main.OWNER_COMPANY_IDS = {12}
         main._webhooks.clear()
@@ -37,6 +40,7 @@ class Slack(unittest.TestCase):
         self.env.stop()
         for n, f in self.orig.items():
             setattr(main, n, f)
+        main.alert_send.send_slack_text = self.orig_alert_slack
         main._webhooks.clear()
 
     def test_without_the_data_key_nothing_is_stored(self):

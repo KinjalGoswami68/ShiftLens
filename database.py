@@ -544,6 +544,19 @@ MIGRATIONS = [
                             s, 'shiftlens.user_id', '', 'shiftlens.user_id', '');
            END $mig$""",
     ]),
+    (10, "phase 24: one alert destination per bot (slack | discord | webhook), Discord webhook stored encrypted", [
+        "ALTER TABLE bot_settings ADD COLUMN IF NOT EXISTS alert_destination TEXT",
+        "ALTER TABLE bot_settings ADD COLUMN IF NOT EXISTS discord_webhook TEXT",
+        """DO $mig$ BEGIN
+             IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'bot_settings_alert_destination_check'
+                            AND conrelid = to_regclass('bot_settings')) THEN
+               ALTER TABLE bot_settings ADD CONSTRAINT bot_settings_alert_destination_check
+                 CHECK (alert_destination IN ('slack', 'discord', 'webhook'));
+             END IF;
+           END $mig$""",
+        # bots that already had a Slack webhook keep getting alerts there
+        "UPDATE bot_settings SET alert_destination = 'slack' WHERE slack_webhook IS NOT NULL AND alert_destination IS NULL",
+    ]),
 ]
 
 
@@ -591,13 +604,12 @@ def _webhook_context(company_id):
 
 def set_slack_webhook(conn, company_id, url):
     """A bot's own Slack webhook (None removes it), stored encrypted (secretbox; needs
-    SHIFTLENS_DATA_KEY). Never returned by the API or logged."""
-    import secretbox
-    stored = secretbox.encrypt(url, _webhook_context(company_id)) if url else None
-    cursor = conn.cursor()
-    cursor.execute("""INSERT INTO bot_settings (company_id, slack_webhook, updated_at) VALUES (%s, %s, now())
-                      ON CONFLICT (company_id) DO UPDATE SET slack_webhook = EXCLUDED.slack_webhook, updated_at = now()""",
-                   (int(company_id), stored))
+    SHIFTLENS_DATA_KEY). Never returned by the API or logged. Since phase 24 this sets Slack as
+    the bot's alert destination; removing it leaves another destination (Discord) alone."""
+    if url:
+        set_alert_destination(conn, company_id, "slack", url)
+    elif get_alert_destination(conn, company_id)[0] in (None, "slack"):
+        set_alert_destination(conn, company_id, None, None)
 
 
 def get_slack_webhook(conn, company_id):
@@ -608,6 +620,53 @@ def get_slack_webhook(conn, company_id):
         return None
     import secretbox
     return secretbox.decrypt(row[0], _webhook_context(company_id))
+
+
+# Phase 24: one alert destination per bot. Each URL is encrypted and bound to its column and bot.
+ALERT_DESTINATIONS = ("slack", "discord")          # "webhook" comes with the plain-webhook step
+_ALERT_COLUMNS = {"slack": "slack_webhook", "discord": "discord_webhook"}
+
+
+def _alert_context(destination, company_id):
+    return f"bot_settings.{_ALERT_COLUMNS[destination]}:{int(company_id)}"
+
+
+def set_alert_destination(conn, company_id, destination, url):
+    """Where this bot's alerts go: destination in ALERT_DESTINATIONS with its URL, or None to
+    remove. Only the chosen destination's URL is kept; the others are cleared, so a bot never
+    holds secrets it does not use."""
+    import secretbox
+    cid = int(company_id)
+    values = {col: None for col in _ALERT_COLUMNS.values()}
+    if destination:
+        if destination not in ALERT_DESTINATIONS or not url:
+            raise ValueError("unknown destination or missing URL")
+        values[_ALERT_COLUMNS[destination]] = secretbox.encrypt(url, _alert_context(destination, cid))
+    cols = list(values)
+    cursor = conn.cursor()
+    cursor.execute(f"""INSERT INTO bot_settings (company_id, alert_destination, {", ".join(cols)}, updated_at)
+                       VALUES (%s, %s, {", ".join(["%s"] * len(cols))}, now())
+                       ON CONFLICT (company_id) DO UPDATE SET alert_destination = EXCLUDED.alert_destination,
+                       {", ".join(f"{c} = EXCLUDED.{c}" for c in cols)}, updated_at = now()""",
+                   (cid, destination or None, *values.values()))
+
+
+def get_alert_destination(conn, company_id):
+    """(destination, url) of this bot's alerts, or (None, None). A row from before migration 10
+    with only a Slack webhook counts as Slack."""
+    cursor = conn.cursor()
+    cursor.execute(f"""SELECT alert_destination, {", ".join(_ALERT_COLUMNS.values())}
+                       FROM bot_settings WHERE company_id = %s""", (int(company_id),))
+    row = cursor.fetchone()
+    if not row:
+        return None, None
+    dest, stored = row[0], dict(zip(_ALERT_COLUMNS, row[1:]))
+    if dest is None and stored["slack"]:
+        dest = "slack"
+    if dest not in _ALERT_COLUMNS or not stored.get(dest):
+        return None, None
+    import secretbox
+    return dest, secretbox.decrypt(stored[dest], _alert_context(dest, company_id))
 
 
 def rows_for_review(conn, ids):
