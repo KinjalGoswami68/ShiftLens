@@ -189,8 +189,9 @@ function Scorecard() {
         <ScoreList title="Misses" items={MISSES} />
       </div>
       <p className="mx-auto mt-6 mb-0 max-w-[720px] text-[15px] leading-[1.55] text-mut">
-        Tested on 8 scripted scenarios, one run each. It was right in 7: it named the cause in 2, said "unknown"
-        in the 3 where the data can't tell the cause, and opened no incident in the 2 quiet runs.
+        Tested on 8 scripted scenarios, one run each. It got 7 right: it named the cause in 2, said "unknown" in
+        the 3 where the data can't tell, and stayed quiet in the 2 runs where nothing changed. It noticed a topic
+        shift but couldn't name it.
       </p>
       <p className="mt-4 mb-0"><TextLink href={LINKS.scorecard}>Full results</TextLink></p>
     </Section>
