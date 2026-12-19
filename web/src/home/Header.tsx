@@ -3,7 +3,7 @@ import { Eye } from "./Eye";
 import { LINKS, THEME_KEY } from "./links";
 
 type Theme = "light" | "dark";
-const THEME_COLOR: Record<Theme, string> = { light: "#FBF2CC", dark: "#1E1A21" };
+const THEME_COLOR: Record<Theme, string> = { light: "#FFF9E6", dark: "#1E1A21" };
 
 /** Round button: switches light/dark, remembers it. The saved choice is applied before the
  *  first paint by the inline script in index.html; this only follows it. */
@@ -14,6 +14,7 @@ function ThemeToggle() {
   const flip = () => {
     document.documentElement.dataset.theme = next;
     document.querySelector('meta[name="theme-color"]')?.setAttribute("content", THEME_COLOR[next]);
+    document.querySelector('meta[name="color-scheme"]')?.setAttribute("content", `only ${next}`);
     try { localStorage.setItem(THEME_KEY, next); } catch { /* private mode: not remembered */ }
     setTheme(next);
   };
@@ -77,7 +78,7 @@ export function Header() {
         <Eye className="phone:size-[30px]" />
         ShiftLens
       </a>
-      <nav aria-label="Main" className="flex items-center gap-[30px] text-[15px] text-mut phone:gap-2">
+      <nav aria-label="Main" className="flex items-center gap-[30px] text-[15px] text-ink phone:gap-2">
         {NAV.map(l => <a key={l.label} href={l.href} className="phone:hidden">{l.label}</a>)}
         <PhoneMenu />
         <ThemeToggle />

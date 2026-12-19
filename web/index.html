@@ -5,13 +5,16 @@
     <!-- Light by default; the visitor's choice (round theme button) is remembered and applied before the first paint. -->
     <script>try { var t = localStorage.getItem("shiftlens.home.theme"); if (t === "dark" || t === "light") { document.documentElement.dataset.theme = t; } } catch (e) {}</script>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#FBF2CC" />
-    <script>if (document.documentElement.dataset.theme === "dark") document.querySelector('meta[name="theme-color"]').setAttribute("content", "#1E1A21");</script>
+    <!-- Each theme is the only one: browsers' automatic dark modes must not recolour the page. -->
+    <meta name="color-scheme" content="only light" />
+    <meta name="darkreader-lock" />
+    <meta name="theme-color" content="#FFF9E6" />
+    <script>if (document.documentElement.dataset.theme === "dark") { document.querySelector('meta[name="theme-color"]').setAttribute("content", "#1E1A21"); document.querySelector('meta[name="color-scheme"]').setAttribute("content", "only dark"); }</script>
     <title>%PRODUCT_NAME%: %TAGLINE%</title>
     <link rel="canonical" href="%SITE_URL%" />
     <meta name="build" content="%BUILD_COMMIT%" />
     <meta name="description" content="ShiftLens watches your chatbot's answers in production. When a prompt or model change shifts them, it opens one incident and shows the answers that prove it." />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M2 12C5.5 5.6 18.5 5.6 22 12C18.5 18.4 5.5 18.4 2 12Z' fill='%23FFFEF8' stroke='%23221E1A' stroke-width='1.8' stroke-linejoin='round'/%3E%3Ccircle cx='12' cy='12' r='4' fill='%23B5305C'/%3E%3Ccircle cx='12' cy='12' r='1.8' fill='%23221E1A'/%3E%3Ccircle cx='10.7' cy='10.7' r='.85' fill='%23FFFEF8'/%3E%3C/svg%3E" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M2 12C5.5 5.6 18.5 5.6 22 12C18.5 18.4 5.5 18.4 2 12Z' fill='%23FFFEFA' stroke='%231A1714' stroke-width='1.8' stroke-linejoin='round'/%3E%3Ccircle cx='12' cy='12' r='4' fill='%23B5305C'/%3E%3Ccircle cx='12' cy='12' r='1.8' fill='%231A1714'/%3E%3Ccircle cx='10.7' cy='10.7' r='.85' fill='%23FFFEFA'/%3E%3C/svg%3E" />
     <link rel="preload" href="fonts/bricolage-grotesque-600.woff2" as="font" type="font/woff2" crossorigin />
   </head>
   <body>
