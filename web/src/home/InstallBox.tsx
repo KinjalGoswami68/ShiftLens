@@ -24,8 +24,8 @@ export function InstallBox() {
     timer.current = window.setTimeout(() => setSaid(""), 1600);
   };
   return (
-    <div className="flex h-[54px] items-center justify-between gap-[18px] rounded-full bg-card pl-5 pr-1.5 font-mono text-[15px] shadow-[inset_0_0_0_1px_var(--line)] phone:h-[52px] phone:pl-[18px] phone:text-[14px]">
-      <code><span className="text-acc" aria-hidden="true">$ </span>{INSTALL_CMD}</code>
+    <div className="flex h-[54px] items-center justify-between gap-[18px] rounded-full bg-card pl-5 pr-1.5 font-mono text-[15px] shadow-[inset_0_0_0_1px_var(--line)] phone:h-[52px] phone:gap-2 phone:pl-[18px] phone:text-[14px]">
+      <code className="whitespace-nowrap"><span className="text-acc" aria-hidden="true">$ </span>{INSTALL_CMD}</code>
       <button type="button" onClick={copy} aria-label="Copy the install command"
         className="h-11 min-w-[76px] rounded-full bg-chip px-3.5 text-[13px] font-medium text-ink">
         {said === "failed" ? "copy failed" : said || "copy"}

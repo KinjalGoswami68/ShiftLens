@@ -2,11 +2,13 @@ import { DemoPanel } from "./DemoPanel";
 import { Header } from "./Header";
 import { InstallBox } from "./InstallBox";
 import { LINKS } from "./links";
+import { Below, Footer } from "./Sections";
 
-/** Dot field fading behind the headline, soft glows and thin lens rings. Pure CSS. */
+/** Dot field fading behind the headline, soft glows and thin lens rings. Pure CSS. It covers the
+ *  top bar and the first screen only; the rest of the page has the plain background. */
 function Background() {
   return (
-    <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden" aria-hidden="true">
+    <div className="pointer-events-none absolute inset-x-0 -top-20 bottom-0 z-0 overflow-hidden phone:-top-16" aria-hidden="true">
       <div className="dots absolute inset-0" />
       <div className="blob" style={{ width: 520, height: 520, left: -160, top: 300, background: "var(--blob1)" }} />
       <div className="blob" style={{ width: 560, height: 560, right: -180, top: -200, background: "var(--blob2)" }} />
@@ -18,13 +20,12 @@ function Background() {
   );
 }
 
-export function Hero() {
+function Hero() {
   return (
-    <div className="relative flex max-h-[980px] min-h-screen flex-col overflow-hidden px-[72px] pb-10 phone:max-h-none phone:px-5 phone:pb-7">
+    <section aria-labelledby="hero-h" className="relative flex max-h-[900px] min-h-[calc(100vh-80px)] flex-col px-[72px] pb-10 phone:max-h-none phone:min-h-[calc(100vh-64px)] phone:px-5 phone:pb-7">
       <Background />
-      <Header />
-      <main id="main" className="relative z-1 flex min-h-0 flex-1 flex-col items-center gap-[22px] pt-[34px] text-center phone:gap-3.5 phone:pt-3.5">
-        <h1 className="m-0 max-w-[960px] font-disp text-[80px] leading-[1.04] font-semibold tracking-[-.045em] text-balance phone:text-[38px] phone:leading-[1.06]">
+      <div className="relative z-1 flex min-h-0 flex-1 flex-col items-center gap-[22px] pt-[34px] text-center phone:gap-3.5 phone:pt-3.5">
+        <h1 id="hero-h" className="m-0 max-w-[960px] font-disp text-[80px] leading-[1.04] font-semibold tracking-[-.045em] text-balance phone:text-[38px] phone:leading-[1.06]">
           Stop shipping <span className="text-acc">silent regressions.</span>
         </h1>
         <p className="m-0 max-w-[610px] text-[20px] leading-[1.5] text-balance text-mut phone:max-w-[320px] phone:text-[16px]">
@@ -42,19 +43,21 @@ export function Hero() {
           <InstallBox />
         </div>
         <DemoPanel />
-      </main>
-    </div>
+      </div>
+    </section>
   );
 }
 
 export function Home() {
   return (
-    <>
+    <div className="overflow-x-clip">
       <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:top-3 focus:left-3 focus:z-20 focus:rounded-full focus:bg-card focus:px-4 focus:py-2">Skip to content</a>
-      <Hero />
-      <section className="px-5 py-16 text-center text-mut">
-        <p className="mx-auto max-w-[610px]">Preview of the first screen. The rest of the page comes after your feedback.</p>
-      </section>
-    </>
+      <Header />
+      <main id="main">
+        <Hero />
+        <Below />
+      </main>
+      <Footer />
+    </div>
   );
 }
