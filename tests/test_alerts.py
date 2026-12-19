@@ -42,7 +42,7 @@ class DiscordUrls(unittest.TestCase):
         for url in bad:
             self.assertFalse(alerts.valid_url("discord", url), url)
         self.assertFalse(alerts.valid_url("slack", DISCORD))
-        self.assertFalse(alerts.valid_url("webhook", DISCORD))               # not a destination yet
+        self.assertFalse(alerts.valid_url("teams", DISCORD))                 # not a destination
 
 
 class DiscordText(unittest.TestCase):
@@ -103,14 +103,19 @@ class FakeConn:
 class Endpoints(unittest.TestCase):
     """POST /bot/alerts and /bot/alerts/test with a bot key; the database is a dict."""
 
+    def fake_set(self, conn, cid, dest, url, secret=None):
+        self.store[cid] = (dest, url) if dest else (None, None)
+        self.secrets[cid] = secret
+
     def setUp(self):
-        self.store, self.sent = {}, []
+        self.store, self.sent, self.secrets = {}, [], {}
         self.patches = [
             mock.patch.object(main, "connection", lambda *a, **k: FakeConn()),
-            mock.patch.object(main, "set_alert_destination",
-                              lambda conn, cid, dest, url: self.store.__setitem__(cid, (dest, url) if dest else (None, None))),
+            mock.patch.object(main, "set_alert_destination", self.fake_set),
             mock.patch.object(main, "get_alert_destination", lambda conn, cid: self.store.get(cid, (None, None))),
-            mock.patch.object(main.alert_send, "send", lambda dest, url, text: self.sent.append((dest, url, text)) or True),
+            mock.patch.object(main, "get_webhook_secret", lambda conn, cid: self.secrets.get(cid)),
+            mock.patch.object(main.alert_send, "send",
+                              lambda dest, url, text, **kw: self.sent.append((dest, url, text, kw)) or True),
             mock.patch.object(main, "send_slack_text", lambda text, webhook=None: self.sent.append(("owner", webhook, text)) or True),
             mock.patch.object(main, "_authenticate", lambda key: {"id": 41, "company_name": "Acme bot"}),
             mock.patch.object(main, "OWNER_COMPANY_IDS", {12}),
@@ -155,11 +160,11 @@ class Endpoints(unittest.TestCase):
         self.assertEqual(self.store, {}); self.assertEqual(self.sent, [])
 
     def test_unknown_destination_rejected(self):
-        self.assertEqual(self.set("webhook", "https://example.com/hook").status_code, 422)
         self.assertEqual(self.set("email", "a@b.c").status_code, 422)
+        self.assertEqual(self.set("teams", "https://example.com/hook").status_code, 422)
 
     def test_test_message_must_arrive(self):
-        with mock.patch.object(main.alert_send, "send", lambda *a: False):
+        with mock.patch.object(main.alert_send, "send", lambda *a, **k: False):
             r = self.set("discord", DISCORD)
         self.assertEqual(r.status_code, 400); self.assertIn("Discord did not accept", r.text)
         self.assertEqual(self.store, {})
@@ -182,7 +187,7 @@ class Endpoints(unittest.TestCase):
         r = self.c.post("/bot/alerts/test", headers=self.h)
         self.assertEqual(r.json(), {"sent": True, "destination": "discord"})
         self.assertEqual(self.sent[0][:2], ("discord", DISCORD)); self.assertIn("Test alert", self.sent[0][2])
-        with mock.patch.object(main.alert_send, "send", lambda *a: False):
+        with mock.patch.object(main.alert_send, "send", lambda *a, **k: False):
             self.assertEqual(self.c.post("/bot/alerts/test", headers=self.h).status_code, 502)
 
     def test_test_alerts_are_rate_limited(self):
@@ -211,8 +216,111 @@ class Endpoints(unittest.TestCase):
         """digest.start and review.run get main._notify, so they follow the destination too."""
         import inspect
         src = inspect.getsource(main)
-        self.assertIn("digest.start(_notify)", src)
-        self.assertIn("args=(company_id, None, [r[0] for r in rows], _notify)", src)
+        self.assertIn('digest.start(lambda cid, text: _notify(cid, text, {"type": "digest"}))', src)
+        self.assertIn('lambda cid, text: _notify(cid, text, {"type": "baseline_review"})', src)
+        self.assertIn('munito_weekly.start(lambda cid, text: _notify_own(cid, text, {"type": "weekly_report"}))', src)
+
+
+HOOK = "https://hooks.example.com/shiftlens?team=7"
+
+
+class WebhookEndpoints(Endpoints):
+    """Plain webhook: address checks before anything is sent, secret shown once, 2xx for tests."""
+
+    def setUp(self):
+        super().setUp()
+        self.posts = []
+        self.answer = (200, "ok")
+        for p in (mock.patch.object(main.safe_webhook, "resolve", self.fake_resolve),
+                  mock.patch.object(main.safe_webhook, "post", self.fake_post)):
+            p.start(); self.addCleanup(p.stop)
+
+    def fake_resolve(self, host):
+        if host == "inside.example.com":
+            raise main.safe_webhook.Refused("the address is not public")
+        return ["93.184.216.34"]
+
+    def fake_post(self, url, payload, secret, event):
+        self.posts.append((url, payload, secret, event))
+        return self.answer
+
+    def test_connect_returns_the_secret_once(self):
+        r = self.set("webhook", HOOK)
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual(body["destination"], "webhook"); self.assertEqual(body["ends_with"], "am=7")
+        self.assertTrue(body["signing_secret"].startswith("whsec_"))
+        url, payload, secret, event = self.posts[0]
+        self.assertEqual((url, event, secret), (HOOK, "connected", body["signing_secret"]))
+        self.assertEqual(payload["type"], "connected"); self.assertEqual(payload["bot"], {"id": 41, "name": "Acme bot"})
+        self.assertEqual(self.store[41], ("webhook", HOOK)); self.assertEqual(self.secrets[41], body["signing_secret"])
+        with mock.patch.object(main, "_bot_health_for", lambda c: {"state": "ready"}):
+            h = self.c.get("/bot/health", headers=self.h)
+        self.assertEqual(h.json()["alerts"]["destination"], "webhook")
+        self.assertNotIn(body["signing_secret"], h.text); self.assertNotIn("hooks.example.com", h.text)
+
+    def test_a_receiver_that_checks_signatures_can_connect(self):
+        self.answer = (401, "answered HTTP 401")      # it cannot know the new secret yet
+        self.assertEqual(self.set("webhook", HOOK).status_code, 200)
+
+    def test_other_answers_store_nothing(self):
+        for answer in ((404, "answered HTTP 404"), (500, "answered HTTP 500"), (302, "redirects are not followed"),
+                       (None, "timed out"), (None, "TLS certificate check failed")):
+            self.answer = answer
+            r = self.set("webhook", HOOK)
+            self.assertEqual(r.status_code, 400, answer); self.assertIn(answer[1], r.json()["detail"])
+        self.assertEqual(self.store, {})
+
+    def test_refused_addresses_store_nothing_and_send_nothing(self):
+        for url in ("http://hooks.example.com/x", "https://localhost/x", "https://10.0.0.1/x",
+                    "https://169.254.169.254/x", "https://hooks.example.com:8443/x", "https://inside.example.com/x"):
+            r = self.set("webhook", url)
+            self.assertEqual(r.status_code, 400, url); self.assertIn("not allowed", r.json()["detail"])
+        self.assertEqual(self.posts, []); self.assertEqual(self.store, {})
+
+    def test_send_test_alert_uses_the_saved_secret(self):
+        secret = self.set("webhook", HOOK).json()["signing_secret"]
+        self.sent.clear()
+        r = self.c.post("/bot/alerts/test", headers=self.h)
+        self.assertEqual(r.json(), {"sent": True, "destination": "webhook"})
+        dest, url, text, kw = self.sent[0]
+        self.assertEqual((dest, url, kw["secret"], kw["event"]["type"]), ("webhook", HOOK, secret, "test"))
+
+    def test_switching_away_clears_the_secret(self):
+        self.set("webhook", HOOK)
+        self.set("discord", DISCORD)
+        self.assertEqual(self.store[41], ("discord", DISCORD)); self.assertIsNone(self.secrets[41])
+
+    def test_incident_events(self):
+        t = datetime(2026, 12, 19, 10, 0, tzinfo=timezone.utc)
+        inc = {"id": 9, "severity": 2, "status": "open", "reasons": ["new version answers differently"],
+               "opened_at": t, "closed_at": None, "flapping": False}
+        result = {"id": 13, "written_by": "openai/gpt-oss-120b", "report": {
+            "cause": "prompt_change", "confidence": 0.9, "headline": "h", "claims": [{"text": "c", "evidence_ids": ["R1"]}],
+            "example_ids": ["volt-v2-000"], "suggested_check": "s"}}
+        e = main._incident_event("Volt", inc, "open", result)
+        self.assertEqual(e["type"], "incident.opened")
+        self.assertEqual(e["incident"]["severity"], "SEV2"); self.assertEqual(e["incident"]["opened_at"], "2026-12-19T10:00:00+00:00")
+        self.assertTrue(e["incident"]["url"].endswith("/#/incidents/9"))
+        self.assertEqual(e["note"]["cause"], "prompt_change"); self.assertEqual(e["note"]["example_request_ids"], ["volt-v2-000"])
+        self.assertEqual(main._incident_event("Volt", inc, "escalate")["type"], "incident.escalated")
+        done = dict(inc, status="resolved", closed_at=t)
+        r = main._incident_event("Volt", done, "resolve")
+        self.assertEqual(r["type"], "incident.resolved"); self.assertNotIn("note", r)
+        payload = alerts.webhook_payload("*Incident #9 opened*", e, 12)
+        self.assertEqual(payload["version"], 1); self.assertEqual(payload["bot"], {"id": 12, "name": "Volt"})
+        self.assertEqual(payload["incident"]["id"], 9); self.assertNotIn("bot_name", payload)
+        json_text = __import__("json").dumps(payload)          # must be JSON as is
+        self.assertIn("incident.opened", json_text)
+
+    def test_routing_passes_event_and_secret(self):
+        self.set("webhook", HOOK)
+        main._webhooks.clear()
+        self.sent.clear()
+        main._notify(41, "digest text", {"type": "digest"})
+        dest, url, text, kw = self.sent[0]
+        self.assertEqual((dest, kw["event"], kw["company_id"]), ("webhook", {"type": "digest"}, 41))
+        self.assertTrue(kw["secret"].startswith("whsec_"))
 
 
 class Cap(unittest.TestCase):

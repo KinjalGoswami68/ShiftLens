@@ -54,5 +54,5 @@ jobs:
         uses: actions/upload-artifact@v5
         with:
           name: isolation-results
-          path: test-results/isolation.md
+          path: test-results/*.md      # isolation table and the webhook blocked-URL table
           if-no-files-found: warn

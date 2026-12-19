@@ -11,3 +11,6 @@ fastembed==0.9.1
 onnxruntime==1.31.1
 PyJWT==2.15.1
 cryptography==50.0.2
+# imported directly by safe_webhook.py (phase 24); were installed through requests
+urllib3==2.8.0
+certifi==2026.10.23

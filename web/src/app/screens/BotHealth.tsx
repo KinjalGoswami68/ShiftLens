@@ -10,12 +10,15 @@ const STATE_TEXT = {
   ready: "Detection is on: incidents open, investigations run and alerts are sent.",
 };
 
-type Dest = "slack" | "discord";
+type Dest = "slack" | "discord" | "webhook";
+const DOCS_WEBHOOK = "https://github.com/KinjalGoswami68/ShiftLens/blob/main/docs/API.md#plain-webhook";
 const DEST: Record<Dest, { name: string; placeholder: string; help: string }> = {
   slack: { name: "Slack", placeholder: "https://hooks.slack.com/services/…",
     help: "Incoming-webhook URL (Slack: Apps → Incoming Webhooks)." },
   discord: { name: "Discord", placeholder: "https://discord.com/api/webhooks/…",
     help: "Webhook URL (Discord: channel settings → Integrations → Webhooks → New Webhook → Copy Webhook URL)." },
+  webhook: { name: "Webhook", placeholder: "https://your-server.example.com/shiftlens",
+    help: "Any https URL on a public address (port 443). ShiftLens POSTs signed JSON to it." },
 };
 
 /** Where this bot's alerts go: one destination (Slack or Discord), a test message before saving,
@@ -28,10 +31,15 @@ function AlertsCard({ alerts, onChange }: { alerts: NonNullable<Health["alerts"]
   const [busy, setBusy] = useState<"" | "save" | "test">("");
   const [err, setErr] = useState<ApiError | null>(null);
   const [note, setNote] = useState("");
+  const [secret, setSecret] = useState("");
   useEffect(() => { setEditing(!current); }, [current]);
   const run = async (what: "save" | "test", fn: () => Promise<unknown>, done: string) => {
-    setBusy(what); setErr(null); setNote("");
-    try { await fn(); setNote(done); setUrl(""); onChange(); }
+    setBusy(what); setErr(null); setNote(""); if (what === "save") setSecret("");
+    try {
+      const r = await fn() as { signing_secret?: string } | null;
+      if (r?.signing_secret) setSecret(r.signing_secret);
+      setNote(done); setUrl(""); onChange();
+    }
     catch (e) { setErr(e instanceof ApiError ? e : new ApiError(0, String(e))); }
     finally { setBusy(""); }
   };
@@ -46,7 +54,7 @@ function AlertsCard({ alerts, onChange }: { alerts: NonNullable<Health["alerts"]
       {current && !editing ? (
         <div className="flex flex-wrap items-center gap-3">
           <span className="inline-flex items-center gap-2 text-sm"><i className="size-1.5 rounded-full bg-ok" aria-hidden />
-            {DEST[current].name} <span className="num text-muted">(webhook …{alerts.ends_with})</span></span>
+            {DEST[current].name} <span className="num text-muted">({current === "webhook" ? "URL" : "webhook"} …{alerts.ends_with})</span></span>
           <span className="ml-auto flex flex-wrap gap-2">
             <Button variant="primary" disabled={!!busy} onClick={() => void test()}>{busy === "test" ? "Sending…" : "Send test alert"}</Button>
             <Button variant="ghost" disabled={!!busy} onClick={() => { setEditing(true); setNote(""); }}>Change</Button>
@@ -66,7 +74,8 @@ function AlertsCard({ alerts, onChange }: { alerts: NonNullable<Health["alerts"]
           </fieldset>
           <div className="flex flex-col sm:flex-row gap-3 sm:items-end">
             <label className="flex-1 min-w-0">
-              <span className="block text-sm text-muted mb-1.5">{DEST[dest].help}</span>
+              <span className="block text-sm text-muted mb-1.5">{DEST[dest].help}{dest === "webhook" && <>
+                {" "}<a href={DOCS_WEBHOOK} target="_blank" rel="noopener" className="underline underline-offset-2">JSON format and signature</a>.</>}</span>
               <input value={url} onChange={e => setUrl(e.target.value)} type="url" autoComplete="off" spellCheck={false}
                      placeholder={DEST[dest].placeholder} className="w-full h-11 px-4 rounded-[10px] bg-raised border border-control text-text font-mono text-sm placeholder:text-subtle" />
             </label>
@@ -80,6 +89,17 @@ function AlertsCard({ alerts, onChange }: { alerts: NonNullable<Health["alerts"]
         encrypted and never shown again or logged. Without a destination, incidents stay on this dashboard.
       </p>
       {note && <p role="status" className="text-sm text-ok mt-3 mb-0">{note}</p>}
+      {secret && (
+        <div className="mt-3 rounded-[10px] border border-line-strong bg-raised p-3">
+          <p className="m-0 text-sm"><b>Signing secret, shown once.</b> Store it on your server and check the
+            {" "}<span className="num">X-ShiftLens-Signature</span> header with it. Connecting again makes a new one.</p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <code className="num text-sm break-all select-all">{secret}</code>
+            <Button variant="ghost" onClick={() => { void navigator.clipboard?.writeText(secret).catch(() => {}); }}>Copy</Button>
+            <Button variant="ghost" onClick={() => setSecret("")}>I have stored it</Button>
+          </div>
+        </div>
+      )}
       {err && <div className="mt-3"><ErrorNotice error={err} /></div>}
     </Card>
   );

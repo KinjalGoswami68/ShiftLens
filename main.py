@@ -48,6 +48,7 @@ from database import (
     set_slack_webhook,
     get_alert_destination,
     set_alert_destination,
+    get_webhook_secret,
     get_past_investigations,
     fetch_window,
     record_llm_usage, llm_usage_today,
@@ -98,6 +99,7 @@ from database import (
 )
 from alerts import send_slack_text
 import alerts as alert_send
+import safe_webhook
 import auth
 import secretbox
 import incidents
@@ -203,8 +205,8 @@ async def lifespan(app):
     threading.Thread(target=_load_model, name="model-load", daemon=True).start()
     threading.Thread(target=_incident_sweeper, name="incident-sweeper", daemon=True).start()
     demo_feed.start()   # Volt demo answers every 10 min, 09:00-21:00 IST (only if VOLT_API_KEY is set)
-    digest.start(_notify)  # M14: one digest per bot per day at DIGEST_AT_IST (20:30 IST)
-    munito_weekly.start(_notify_own)   # M15: weekly report; nothing unless MUNITO_API_KEY + MUNITO_WEEKLY_REPORT=1
+    digest.start(lambda cid, text: _notify(cid, text, {"type": "digest"}))  # M14: one digest per bot per day at DIGEST_AT_IST (20:30 IST)
+    munito_weekly.start(lambda cid, text: _notify_own(cid, text, {"type": "weekly_report"}))   # M15: weekly report; nothing unless MUNITO_API_KEY + MUNITO_WEEKLY_REPORT=1
     print(f"Startup complete. database: {db_state['status']}", flush=True)
     yield
     # Shutdown: nothing to clean up (connections are opened per request).
@@ -394,7 +396,7 @@ def _build_state(conn, company_id, previous=None):
                       anchor_ids=[r[0] for r in rows] if state == "ready" else None)
         if state == "ready" and learning["state"] != "ready":
             # M14 step 5: review what is about to be frozen as normal (background, never blocks ingest)
-            threading.Thread(target=review.run, args=(company_id, None, [r[0] for r in rows], _notify),
+            threading.Thread(target=review.run, args=(company_id, None, [r[0] for r in rows], lambda cid, text: _notify(cid, text, {"type": "baseline_review"})),
                              daemon=True, name="baseline-review").start()
         if state != learning["state"]:
             print(f"company {company_id}: {learning['state']} -> {state} "
@@ -850,7 +852,8 @@ def ingest(
             _schedule_investigation(company_id, company["company_name"], trigger=version_trigger,
                                     incident=incident)
         else:   # not ready yet: no baseline to investigate against, the reasons say what is wrong
-            _notify(company_id, _incident_text(company["company_name"], incident, action))
+            _notify(company_id, _incident_text(company["company_name"], incident, action),
+                    _incident_event(company["company_name"], incident, action))
 
     return {
         "status"          : level,
@@ -942,7 +945,7 @@ def _schedule_investigation(company_id, company_name, trigger=None, incident=Non
                     munito_topics.submit(result["id"], company_id)
             if incident:
                 text = _incident_text(company_name, incident, "open", note=result["text"] if result else None)
-                sent = _notify(company_id, text)
+                sent = _notify(company_id, text, _incident_event(company_name, incident, "open", result))
                 if result:
                     with connection() as conn:
                         link_investigation(conn, result["id"], incident["id"], sent)
@@ -974,16 +977,24 @@ _webhooks = {}                      # company_id -> ((destination, url) or (None
 
 
 def _bot_alerts(company_id):
+    """(destination, url) of a bot's alerts; 60 s cache in memory."""
+    return _bot_alert_settings(company_id)[:2]
+
+
+def _bot_alert_settings(company_id):
+    """(destination, url, webhook signing secret or None); 60 s cache in memory only."""
     hit = _webhooks.get(company_id)
     if hit and time.monotonic() - hit[1] < 60:
         return hit[0]
     try:
         with connection() as conn:
-            dest = get_alert_destination(conn, company_id)
+            dest, url = get_alert_destination(conn, company_id)
+            secret = get_webhook_secret(conn, company_id) if dest == "webhook" else None
+        value = (dest, url, secret)
     except Exception:
-        dest = hit[0] if hit else (None, None)
-    _webhooks[company_id] = (dest, time.monotonic())
-    return dest
+        value = hit[0] if hit else (None, None, None)
+    _webhooks[company_id] = (value, time.monotonic())
+    return value
 
 
 def _bot_webhook(company_id):
@@ -999,19 +1010,43 @@ def _alerts_view(company_id):
                        "available": list(ALERT_CHOICES)}}
 
 
-def _notify(company_id, text):
-    dest, url = _bot_alerts(int(company_id))
+def _notify(company_id, text, event=None):
+    """One message to the bot's own destination, else the owner's Slack for the owner's bots.
+    event: {"type": ..., structured fields}; only the plain webhook uses it."""
+    dest, url, secret = _bot_alert_settings(int(company_id))
     if dest:
-        return alert_send.send(dest, url, text)
+        return alert_send.send(dest, url, text, event=event, secret=secret, company_id=int(company_id))
     if int(company_id) in OWNER_COMPANY_IDS:
         return send_slack_text(text)
     return False
 
 
-def _notify_own(company_id, text):
+def _notify_own(company_id, text, event=None):
     """M15 weekly report: the bot's own destination only (never the owner's fallback)."""
-    dest, url = _bot_alerts(int(company_id))
-    return alert_send.send(dest, url, text) if dest else False
+    dest, url, secret = _bot_alert_settings(int(company_id))
+    return alert_send.send(dest, url, text, event=event, secret=secret, company_id=int(company_id)) if dest else False
+
+
+APP_INCIDENT_URL = os.environ.get("APP_URL", "https://shiftlens.pages.dev/app/").rstrip("/") + "/#/incidents/{id}"
+
+
+def _incident_event(company_name, inc, action, result=None):
+    """Structured fields of an incident message for the plain webhook (docs/API.md)."""
+    kind = {"open": "incident.opened", "escalate": "incident.escalated", "resolve": "incident.resolved"}[action]
+    iso = lambda t: t.isoformat(timespec="seconds") if t else None
+    event = {"type": kind, "bot_name": company_name, "incident": {
+        "id": inc["id"], "severity": SEV_LABEL[inc["severity"]], "status": inc["status"],
+        "reasons": list(inc["reasons"]), "opened_at": iso(inc["opened_at"]), "closed_at": iso(inc.get("closed_at")),
+        "flapping": bool(inc.get("flapping")), "url": APP_INCIDENT_URL.format(id=inc["id"])}}
+    if result and result.get("report"):
+        r = result["report"]
+        event["note"] = {"investigation_id": result.get("id"), "cause": r.get("cause"),
+                         "confidence": r.get("confidence"), "headline": r.get("headline"),
+                         "claims": [{"text": c.get("text"), "evidence_ids": c.get("evidence_ids", [])}
+                                    for c in r.get("claims", [])],
+                         "example_request_ids": r.get("example_ids", []),
+                         "suggested_check": r.get("suggested_check"), "written_by": result.get("written_by")}
+    return event
 
 
 def _incident_step(conn, company_id, alarms, signal, quality_only=False):
@@ -1076,7 +1111,7 @@ def _incident_sweeper():
                         save_incident(conn, inc2["company_id"], inc2)
                         print(f"company {inc2['company_id']}: incident #{inc2['id']} resolved", flush=True)
             for cid, name, inc2 in to_send:
-                _notify(cid, _incident_text(name, inc2, "resolve"))
+                _notify(cid, _incident_text(name, inc2, "resolve"), _incident_event(name, inc2, "resolve"))
         except Exception as e:
             print(f"incident sweeper: {safe_error(e)}", flush=True)
 
@@ -1241,53 +1276,78 @@ def _set_slack_for(company, webhook):
     return {"connected": bool(url), "ends_with": url[-4:] if url else None}
 
 
-ALERT_CHOICES = ("slack", "discord")
-ALERT_NAMES   = {"slack": "Slack", "discord": "Discord"}
+ALERT_CHOICES = ("slack", "discord", "webhook")
+ALERT_NAMES   = {"slack": "Slack", "discord": "Discord", "webhook": "Your webhook"}
 ALERT_HINT    = {"slack": "a Slack incoming-webhook URL (https://hooks.slack.com/services/...)",
-                 "discord": "a Discord webhook URL (https://discord.com/api/webhooks/...)"}
+                 "discord": "a Discord webhook URL (https://discord.com/api/webhooks/...)",
+                 "webhook": "an https URL on a public address (port 443, no user name or password)"}
 _alert_tests  = HourlyLimiter(int(os.environ.get("ALERT_TESTS_PER_HOUR", "10")))   # per bot
 
 
 class AlertsBody(BaseModel):
-    destination: Optional[Literal["slack", "discord"]] = Field(
+    destination: Optional[Literal["slack", "discord", "webhook"]] = Field(
         None, description="Where this bot's alerts go; null removes the destination.")
-    url: Optional[str] = Field(None, max_length=300, description="The destination's webhook URL.")
+    url: Optional[str] = Field(None, max_length=safe_webhook.MAX_URL, description="The destination's URL.")
 
 
 def _set_alerts_for(company, destination, url):
     """Choose where a bot's alerts go. A test message must arrive first, then the URL is stored
-    encrypted; the answer never contains it (last 4 characters only), and it is never logged."""
+    encrypted; the answer never contains it (last 4 characters only), and it is never logged.
+    For the plain webhook a new signing secret is made and returned in this answer only."""
     url = (url or "").strip() or None
+    secret, extra = None, {}
     if destination:
-        if not alert_send.valid_url(destination, url):
+        if destination == "webhook":
+            try:
+                safe_webhook.resolve(safe_webhook.check_url(url)[0])
+            except safe_webhook.Refused as e:
+                raise HTTPException(status_code=400, detail=f"That webhook URL is not allowed: {e}.")
+        elif not alert_send.valid_url(destination, url):
             raise HTTPException(status_code=400, detail=f"That is not {ALERT_HINT[destination]}.")
         if not secretbox.available():   # webhooks are stored encrypted only
             raise HTTPException(status_code=503, detail="Connecting alerts is not available on this server yet.")
-        if not alert_send.send(destination, url,
-                               f"*ShiftLens is connected for {company['company_name']}.* Incidents, investigation "
-                               "notes and the daily digest for this bot will be posted here."):
+        text = (f"*ShiftLens is connected for {company['company_name']}.* Incidents, investigation "
+                "notes and the daily digest for this bot will be posted here.")
+        if destination == "webhook":
+            secret = safe_webhook.new_secret()
+            payload = alert_send.webhook_payload(text, {"type": "connected", "bot_name": company["company_name"]},
+                                                 company["id"])
+            try:
+                status, reason = safe_webhook.post(url, payload, secret, "connected")
+            except safe_webhook.Refused as e:
+                raise HTTPException(status_code=400, detail=f"That webhook URL is not allowed: {e}.")
+            # The receiver cannot know the new secret yet: 401/403 (it checks signatures) also
+            # proves the address is right. "Send test alert" afterwards needs a 2xx.
+            if status is None or not (200 <= status < 300 or status in (401, 403)):
+                raise HTTPException(status_code=400, detail=f"The webhook did not accept the test message: {reason}.")
+            extra = {"signing_secret": secret,
+                     "signing_note": "Shown once. Check X-ShiftLens-Signature with it (docs/API.md)."}
+        elif not alert_send.send(destination, url, text):
             raise HTTPException(status_code=400,
                                 detail=f"{ALERT_NAMES[destination]} did not accept a test message on that URL.")
     with connection(scope=company.get("_scope")) as conn:
-        set_alert_destination(conn, company["id"], destination, url if destination else None)
+        set_alert_destination(conn, company["id"], destination, url if destination else None, secret)
     _webhooks.pop(company["id"], None)
-    return {"destination": destination, "ends_with": url[-4:] if destination else None}
+    return {"destination": destination, "ends_with": url[-4:] if destination else None, **extra}
 
 
 def _test_alert_for(company):
     """"Send test alert": one message to the saved destination (read fresh, not from the cache).
-    At most ALERT_TESTS_PER_HOUR per bot."""
+    At most ALERT_TESTS_PER_HOUR per bot. A plain webhook must answer 2xx."""
     key = f"bot:{company['id']}"
     wait = _alert_tests.wait(key)
     if wait:
         raise _too_many(wait, "test alerts")
     with connection(scope=company.get("_scope")) as conn:
         dest, url = get_alert_destination(conn, company["id"])
+        secret = get_webhook_secret(conn, company["id"]) if dest == "webhook" else None
     if not dest:
         raise HTTPException(status_code=409, detail="This bot has no alert destination yet.")
     _alert_tests.record(key)
-    if not alert_send.send(dest, url, f"*Test alert from ShiftLens: {company['company_name']}.* "
-                                      "Incidents for this bot will be posted here like this message."):
+    text = (f"*Test alert from ShiftLens: {company['company_name']}.* "
+            "Incidents for this bot will be posted here like this message.")
+    if not alert_send.send(dest, url, text, event={"type": "test", "bot_name": company["company_name"]},
+                           secret=secret, company_id=company["id"]):
         raise HTTPException(status_code=502, detail=f"{ALERT_NAMES[dest]} did not accept the test message.")
     return {"sent": True, "destination": dest}
 

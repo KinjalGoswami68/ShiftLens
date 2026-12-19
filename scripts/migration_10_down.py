@@ -7,7 +7,8 @@ Undo migration 10 (phase 24: alert destination per bot, Discord webhook).
 Before running it on public:
   1. back up (scripts/backup_db.py): the down step drops bot_settings.discord_webhook and
      alert_destination, and only the backup keeps them;
-  2. roll the code back first (redeploy the commit before phase 24): code with migration 10 in it
+  2. undo migration 11 first if it is applied (scripts/migration_11_down.py);
+  3. roll the code back first (redeploy the commit before phase 24): code with migration 10 in it
      re-applies it at the next start.
 
 Slack webhooks stay in bot_settings.slack_webhook, so bots that used Slack keep getting alerts

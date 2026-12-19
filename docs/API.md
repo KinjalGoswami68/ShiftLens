@@ -73,6 +73,7 @@ Where this bot's alerts go: one destination per bot.
 ```
 {"destination": "discord", "url": "https://discord.com/api/webhooks/<id>/<token>"}
 {"destination": "slack",   "url": "https://hooks.slack.com/services/..."}
+{"destination": "webhook", "url": "https://your-server.example.com/shiftlens"}
 {"destination": null}                      removes it: alerts stay on the dashboard
 ```
 A test message is posted first and must succeed; then the URL is stored encrypted and the other
@@ -84,10 +85,94 @@ is sent as Discord's `**bold**`; a message over 2,000 characters is cut, with a 
 incident page. Errors: 400 wrong URL for the destination or the test message was refused, 422
 unknown destination, 503 the server has no data key.
 
+For `"webhook"` the URL is checked first (see [Plain webhook](#plain-webhook)), then a signed
+`connected` message is sent: a 2xx answer, or 401/403 (a receiver that already checks
+signatures cannot know the new secret yet), counts as connected. The answer then also has
+`"signing_secret": "whsec_..."`, **shown this once**; connecting again makes a new one.
+
 ### POST /bot/alerts/test  (auth)  ·  POST /me/bots/{id}/alerts/test  (signed in)
-Posts one "Test alert from ShiftLens" message to the saved destination. `{"sent": true,
-"destination"}`; 409 no destination set, 502 the destination refused it, 429 after 10 tests per
-bot per hour.
+Posts one "Test alert from ShiftLens" message to the saved destination (a plain webhook must
+answer 2xx). `{"sent": true, "destination"}`; 409 no destination set, 502 the destination refused
+it, 429 after 10 tests per bot per hour.
+
+## Plain webhook
+
+ShiftLens POSTs one JSON body per message to your URL, with these headers:
+
+| Header | Value |
+|---|---|
+| `Content-Type` | `application/json` (UTF-8) |
+| `User-Agent` | `ShiftLens-Webhook/1` |
+| `X-ShiftLens-Event` | the message `type` (below) |
+| `X-ShiftLens-Delivery` | a random id for this POST |
+| `X-ShiftLens-Timestamp` | Unix seconds when it was signed |
+| `X-ShiftLens-Signature` | `v1=` + hex HMAC-SHA256 of `"<timestamp>.<raw body>"` with your signing secret |
+
+Body (every type has the first five fields; `incident` and `note` only where shown):
+
+```json
+{
+  "version": 1,
+  "type": "incident.opened",
+  "sent_at": "2026-12-19T10:01:00+00:00",
+  "bot": {"id": 12, "name": "Volt Electronics support bot"},
+  "text": "*Incident #9 opened (SEV2): Volt Electronics support bot*\n- new version answers differently\n\n...",
+  "incident": {
+    "id": 9, "severity": "SEV2", "status": "open",
+    "reasons": ["new version answers differently"],
+    "opened_at": "2026-12-19T10:00:00+00:00", "closed_at": null, "flapping": false,
+    "url": "https://shiftlens.pages.dev/app/#/incidents/9"
+  },
+  "note": {
+    "investigation_id": 13, "cause": "prompt_change", "confidence": 0.9,
+    "headline": "Prompt version v2 adds unwanted promotional content to answers",
+    "claims": [{"text": "...", "evidence_ids": ["R1"]}],
+    "example_request_ids": ["volt-v2-000", "volt-v2-001"],
+    "suggested_check": "...", "written_by": "openai/gpt-oss-120b"
+  }
+}
+```
+
+| `type` | When | Extra fields |
+|---|---|---|
+| `incident.opened` | an incident opens (with the investigation note when one was written) | `incident`, `note` (may be absent) |
+| `incident.escalated` | its severity gets worse | `incident` |
+| `incident.resolved` | no new signal for 30 min | `incident` |
+| `digest` | the daily digest, 20:30 IST | none |
+| `baseline_review` | once, when the bot becomes ready | none |
+| `weekly_report` | the weekly report (only if the owner has turned it on) | none |
+| `test` | "Send test alert" | none |
+| `connected` | when you connect the URL | none |
+
+`text` is the same message Slack gets (Slack's `*bold*` formatting). At most 3 incident messages
+per incident (opened, escalated, resolved), as on every destination. One attempt per message, no
+retries: a receiver that is down misses that message (the incident stays on the dashboard).
+
+Check the signature before trusting the body (Python):
+
+```python
+import hashlib, hmac, time
+
+def verify(secret, headers, raw_body, max_age=300):
+    ts = headers["X-ShiftLens-Timestamp"]
+    if abs(time.time() - int(ts)) > max_age:        # refuse old messages (replays)
+        return False
+    want = "v1=" + hmac.new(secret.encode(), f"{ts}.".encode() + raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(want, headers["X-ShiftLens-Signature"])
+```
+
+What ShiftLens does to keep the webhook from being used against other systems
+(`safe_webhook.py`, tested in `tests/test_safe_webhook.py`):
+
+- https only, port 443 only, no user name or password in the URL, at most 500 characters;
+- no `localhost`, `*.local`, `*.internal`, `*.home.arpa`, names without a dot, or numeric
+  shorthand like `127.1`;
+- the name is resolved by ShiftLens and refused if **any** address is not public (loopback,
+  private, link-local including `169.254.169.254`, carrier-grade NAT, multicast, reserved,
+  IPv4-mapped and NAT64/6to4 forms); the connection then goes to the address that was checked,
+  with the certificate still checked for the host name, so a second DNS answer cannot redirect it;
+- redirects are not followed; 3 s to connect, 5 s to read; at most 4 KB of the answer is read;
+- the URL and the secret are stored encrypted, never shown again in full, never logged.
 
 ### POST /bot/slack  (auth)
 Older form, kept working: `{"webhook": "https://hooks.slack.com/services/..."}` is the same as

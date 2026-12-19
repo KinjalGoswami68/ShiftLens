@@ -334,6 +334,8 @@ class KeyRoutes(Base):
         self.check("bot key", "POST", "/bot/slack", "bot key of A (own webhook only)", k, {200}, {"webhook": None})
         self.check("bot key", "POST", "/bot/alerts", "bot key of A (own destination only)", k, {200}, {"destination": None})
         self.check("bot key", "POST", "/bot/alerts/test", "bot key of A (A has no destination)", k, {409})
+        self.check("bot key", "POST", "/bot/alerts", "bot key of A, webhook to a private address", k, {400},
+                   {"destination": "webhook", "url": "https://10.0.0.1/hook"})
         self.check("bot key", "POST", "/ingest", "bot key of A (stores to A only)", k, {200},
                    {"prompt": "hello", "response": "hi", "request_id": "A-new"})
         self.check("bot key", "DELETE", "/company", "bot key of A (deletes A only)", k, {200})
@@ -484,6 +486,28 @@ class DatabaseLock(Base):
             secretbox.decrypt(raw, f"bot_settings.slack_webhook:{self.bots['A']}")
         with self.db.connection() as c:                # B's own setting is untouched by A's change
             self.assertEqual(self.db.get_alert_destination(c, self.bots["B"]), ("slack", HOOK_B))
+
+    def test_plain_webhook_url_and_secret_are_stored_encrypted(self):
+        url, secret = "https://hooks.example.com/shiftlens-a", "whsec_secret-of-bot-A"
+        with self.db.connection() as c:
+            self.db.set_alert_destination(c, self.bots["A"], "webhook", url, secret)
+            cur = c.cursor()
+            cur.execute("SELECT alert_webhook, alert_webhook_secret FROM bot_settings WHERE company_id = %s", (self.bots["A"],))
+            raw_url, raw_secret = cur.fetchone()
+            got = (self.db.get_alert_destination(c, self.bots["A"]), self.db.get_webhook_secret(c, self.bots["A"]))
+            b_secret = self.db.get_webhook_secret(c, self.bots["B"])
+        ok = all(v.startswith("enc1:") for v in (raw_url, raw_secret)) and "hooks.example.com" not in raw_url \
+            and "whsec_" not in raw_secret
+        self.record("raw bot_settings.alert_webhook + _secret", "table editor view", "enc1:... (no URL, no secret)",
+                    f"{raw_url[:12]}... / {raw_secret[:12]}...", ok)
+        self.assertTrue(ok)
+        self.assertEqual(got, (("webhook", url), secret))
+        self.assertIsNone(b_secret)                    # B has no webhook; A's secret is not B's
+        import secretbox
+        with self.assertRaises(Exception):
+            secretbox.decrypt(raw_secret, f"bot_settings.alert_webhook_secret:{self.bots['B']}")
+        with self.assertRaises(Exception):
+            secretbox.decrypt(raw_url, f"bot_settings.alert_webhook:{self.bots['B']}")
 
     def assert_denied(self, scope, sql, what, who):
         got = "allowed"

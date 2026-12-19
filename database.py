@@ -557,6 +557,10 @@ MIGRATIONS = [
         # bots that already had a Slack webhook keep getting alerts there
         "UPDATE bot_settings SET alert_destination = 'slack' WHERE slack_webhook IS NOT NULL AND alert_destination IS NULL",
     ]),
+    (11, "phase 24: plain webhook destination (URL and per-bot signing secret, both stored encrypted)", [
+        "ALTER TABLE bot_settings ADD COLUMN IF NOT EXISTS alert_webhook TEXT",
+        "ALTER TABLE bot_settings ADD COLUMN IF NOT EXISTS alert_webhook_secret TEXT",
+    ]),
 ]
 
 
@@ -623,25 +627,28 @@ def get_slack_webhook(conn, company_id):
 
 
 # Phase 24: one alert destination per bot. Each URL is encrypted and bound to its column and bot.
-ALERT_DESTINATIONS = ("slack", "discord")          # "webhook" comes with the plain-webhook step
-_ALERT_COLUMNS = {"slack": "slack_webhook", "discord": "discord_webhook"}
+ALERT_DESTINATIONS = ("slack", "discord", "webhook")
+_ALERT_COLUMNS = {"slack": "slack_webhook", "discord": "discord_webhook", "webhook": "alert_webhook"}
+_SECRET_COLUMN = "alert_webhook_secret"            # the plain webhook's signing secret (HMAC)
 
 
 def _alert_context(destination, company_id):
     return f"bot_settings.{_ALERT_COLUMNS[destination]}:{int(company_id)}"
 
 
-def set_alert_destination(conn, company_id, destination, url):
-    """Where this bot's alerts go: destination in ALERT_DESTINATIONS with its URL, or None to
-    remove. Only the chosen destination's URL is kept; the others are cleared, so a bot never
-    holds secrets it does not use."""
+def set_alert_destination(conn, company_id, destination, url, secret=None):
+    """Where this bot's alerts go: destination in ALERT_DESTINATIONS with its URL (and, for
+    "webhook", its signing secret), or None to remove. Only the chosen destination's URL is kept;
+    the others are cleared, so a bot never holds secrets it does not use."""
     import secretbox
     cid = int(company_id)
-    values = {col: None for col in _ALERT_COLUMNS.values()}
+    values = {col: None for col in (*_ALERT_COLUMNS.values(), _SECRET_COLUMN)}
     if destination:
-        if destination not in ALERT_DESTINATIONS or not url:
-            raise ValueError("unknown destination or missing URL")
+        if destination not in ALERT_DESTINATIONS or not url or (destination == "webhook") != bool(secret):
+            raise ValueError("unknown destination, missing URL, or a webhook without its secret")
         values[_ALERT_COLUMNS[destination]] = secretbox.encrypt(url, _alert_context(destination, cid))
+        if secret:
+            values[_SECRET_COLUMN] = secretbox.encrypt(secret, f"bot_settings.{_SECRET_COLUMN}:{cid}")
     cols = list(values)
     cursor = conn.cursor()
     cursor.execute(f"""INSERT INTO bot_settings (company_id, alert_destination, {", ".join(cols)}, updated_at)
@@ -667,6 +674,17 @@ def get_alert_destination(conn, company_id):
         return None, None
     import secretbox
     return dest, secretbox.decrypt(stored[dest], _alert_context(dest, company_id))
+
+
+def get_webhook_secret(conn, company_id):
+    """The plain webhook's signing secret, or None."""
+    cursor = conn.cursor()
+    cursor.execute(f"SELECT {_SECRET_COLUMN} FROM bot_settings WHERE company_id = %s", (int(company_id),))
+    row = cursor.fetchone()
+    if not row or not row[0]:
+        return None
+    import secretbox
+    return secretbox.decrypt(row[0], f"bot_settings.{_SECRET_COLUMN}:{int(company_id)}")
 
 
 def rows_for_review(conn, ids):

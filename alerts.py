@@ -82,15 +82,57 @@ def send_discord_text(text, webhook):
     return True
 
 
-def send(destination, url, text):
-    """Send one alert to a bot's destination ('slack' | 'discord'). False if not sent."""
+WEBHOOK_VERSION = 1
+
+
+def webhook_payload(text, event=None, company_id=None):
+    """The JSON a plain webhook receives (docs/API.md, "Plain webhook"). `text` is the same
+    message Slack gets (Slack mrkdwn); `event` adds the structured fields for its type."""
+    event = dict(event or {})
+    kind = event.pop("type", "message")
+    name = event.pop("bot_name", None)
+    return {"version": WEBHOOK_VERSION, "type": kind,
+            "sent_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "bot": {"id": company_id, "name": name}, "text": text, **event}
+
+
+def send_webhook(url, secret, payload):
+    """POST one signed JSON alert through safe_webhook (address checks, no redirects, short
+    timeouts). True only for a 2xx answer. Never logs the URL or the secret."""
+    import safe_webhook
+    try:
+        status, reason = safe_webhook.post(url, payload, secret, payload["type"])
+    except safe_webhook.Refused as e:
+        print(f"Webhook alert refused: {e}")
+        return False
+    if status is None or not 200 <= status < 300:
+        print(f"Webhook alert not delivered: {reason}")
+        return False
+    print("Webhook alert sent")
+    return True
+
+
+def send(destination, url, text, event=None, secret=None, company_id=None):
+    """Send one alert to a bot's destination ('slack' | 'discord' | 'webhook'). False if not
+    sent. `event` (type and structured fields) is used by the plain webhook only."""
     if destination == "slack":
         return send_slack_text(text, webhook=url)
     if destination == "discord":
         return send_discord_text(text, url)
+    if destination == "webhook" and secret:
+        return send_webhook(url, secret, webhook_payload(text, event, company_id))
     return False
 
 
 def valid_url(destination, url):
+    """Format check only (no network). The webhook's address is checked again, resolved, when
+    each message is sent."""
+    if destination == "webhook":
+        import safe_webhook
+        try:
+            safe_webhook.check_url(url)
+            return True
+        except safe_webhook.Refused:
+            return False
     rx = {"slack": SLACK_WEBHOOK_RE, "discord": DISCORD_WEBHOOK_RE}.get(destination)
     return bool(rx and url and rx.match(url))
