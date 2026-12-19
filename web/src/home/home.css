@@ -1,0 +1,77 @@
+/* Landing page. Values are the reference design's exactly (colours, sizes, radii, shadows,
+   keyframes); the components use them through Tailwind. Tailwind here only scans the landing
+   files, so the app's classes never end up in this file. */
+@import "tailwindcss" source(none);
+@source "./";
+
+/* ---- fonts: self-hosted latin woff2 (SIL Open Font Licence, public/fonts/OFL-*.txt) ---- */
+@font-face { font-family: "Bricolage Grotesque"; font-weight: 600; font-display: swap; src: url("/fonts/bricolage-grotesque-600.woff2") format("woff2"); }
+@font-face { font-family: "Geist"; font-weight: 400; font-display: swap; src: url("/fonts/geist-400.woff2") format("woff2"); }
+@font-face { font-family: "Geist"; font-weight: 500; font-display: swap; src: url("/fonts/geist-500.woff2") format("woff2"); }
+@font-face { font-family: "Geist"; font-weight: 600; font-display: swap; src: url("/fonts/geist-600.woff2") format("woff2"); }
+@font-face { font-family: "Geist Mono"; font-weight: 400; font-display: swap; src: url("/fonts/geist-mono-400.woff2") format("woff2"); }
+@font-face { font-family: "Geist Mono"; font-weight: 500; font-display: swap; src: url("/fonts/geist-mono-500.woff2") format("woff2"); }
+/* Fallbacks sized to the real fonts' metrics (measured against Arial / Arial Bold / Courier New),
+   so the text does not move when the real font arrives. */
+@font-face { font-family: "Bricolage fallback"; src: local("Arial Bold"), local("Arial-BoldMT"), local("Helvetica Bold"); size-adjust: 100.71%; ascent-override: 92.35%; descent-override: 26.81%; line-gap-override: 0%; }
+@font-face { font-family: "Geist fallback"; src: local("Arial"), local("ArialMT"), local("Helvetica"); size-adjust: 105.31%; ascent-override: 95.43%; descent-override: 28.01%; line-gap-override: 0%; }
+@font-face { font-family: "Geist Mono fallback"; src: local("Courier New"), local("CourierNewPSMT"); size-adjust: 99.98%; ascent-override: 100.52%; descent-override: 29.5%; line-gap-override: 0%; }
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+@custom-variant phone (@media (max-width: 700px));
+
+/* ---- the two themes (reference values) ---- */
+:root {
+  --bg: #FBF2CC; --card: #FFFCF0; --term: #FFFEF8; --ink: #221E1A; --mut: #5E574B; --line: #EADFAE;
+  --chip: #F8D6DD; --acc: #B5305C; --ok: #1B7448; --bad: #B4321F; --dot: #E2D28F; --ring: #EBDDA3;
+  --blob1: #F7C4CF; --blob2: #F8DF8A; --shadow: 0 30px 70px -32px rgba(120, 90, 20, .38);
+  color-scheme: light;
+}
+[data-theme="dark"] {
+  --bg: #1E1A21; --card: #29242D; --term: #262129; --ink: #F6F0E2; --mut: #B8AFB6; --line: #3E3742;
+  --chip: #3B2E38; --acc: #F4A9BD; --ok: #86D9A8; --bad: #FF9E8C; --dot: #3B343F; --ring: #37303B;
+  --blob1: #5B2C44; --blob2: #4B3D1F; --shadow: 0 30px 70px -32px rgba(0, 0, 0, .75);
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-bg: var(--bg); --color-card: var(--card); --color-term: var(--term); --color-ink: var(--ink);
+  --color-mut: var(--mut); --color-line: var(--line); --color-chip: var(--chip); --color-acc: var(--acc);
+  --color-ok: var(--ok); --color-bad: var(--bad);
+  --font-disp: "Bricolage Grotesque", "Bricolage fallback", "Geist", sans-serif;
+  --font-sans: "Geist", "Geist fallback", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Geist Mono", "Geist Mono fallback", ui-monospace, Menlo, monospace;
+}
+
+@layer base {
+  body { background: var(--bg); color: var(--ink); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
+  a { color: inherit; text-decoration: none; }
+  a:hover { color: var(--acc); }
+  button { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--acc); outline-offset: 3px; }
+}
+
+/* ---- pieces that are not utilities ---- */
+.dots {
+  background-image: radial-gradient(var(--dot) 1.3px, transparent 1.7px);
+  background-size: 22px 22px;
+  -webkit-mask-image: radial-gradient(ellipse 58% 52% at 50% 40%, transparent 30%, #000 100%);
+  mask-image: radial-gradient(ellipse 58% 52% at 50% 40%, transparent 30%, #000 100%);
+}
+.blob { position: absolute; border-radius: 50%; filter: blur(72px); opacity: .6; will-change: transform; }
+.ring { position: absolute; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--ring); }
+@media (max-width: 700px) { .blob { transform: scale(.6); } }
+
+/* the eye: the pupil looks left and right, the eye blinks */
+.eye { transform-origin: 12px 12px; animation: blink 5.2s linear infinite; }
+.iris { animation: look 6.5s ease-in-out infinite; }
+@keyframes look { 0%, 16% { transform: translateX(0) } 24%, 42% { transform: translateX(-2px) } 52%, 72% { transform: translateX(2px) } 82%, 100% { transform: translateX(0) } }
+@keyframes blink { 0%, 46%, 50%, 100% { transform: scaleY(1) } 48% { transform: scaleY(.12) } }
+
+.cur { display: inline-block; width: 8px; height: 1.05em; margin-left: 2px; background: var(--acc); vertical-align: -3px; animation: blinkcur 1s steps(1) infinite; }
+@keyframes blinkcur { 50% { opacity: 0 } }
+
+.out { contain: strict; scrollbar-width: thin; scrollbar-color: var(--line) transparent; overflow-wrap: anywhere; }
+.out .ln { min-height: 1.75em } .out .c { color: var(--ink) } .out .d { color: var(--mut) } .out .k { color: var(--acc) } .out .ok { color: var(--ok) } .out .bad { color: var(--bad) }
+
+@media (prefers-reduced-motion: reduce) { .cur, .eye, .iris { animation: none; } }

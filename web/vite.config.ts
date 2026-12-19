@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig, runnerImport } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { resolve } from "node:path";
@@ -19,6 +19,17 @@ export default defineConfig({
     transformIndexHtml: html => html
       .replace("%THEME_BOOT%", () => THEME_BOOT)
       .replace(/%(PRODUCT_NAME|TAGLINE|API_BASE|REPO_URL|SCORECARD_URL|SITE_URL|BUILD_COMMIT)%/g, (_m, k: keyof typeof config) => String(config[k])),
+  }, {
+    // The landing page is rendered to HTML at build time (src/home/ssr.tsx), so the first screen
+    // is in the HTML before any script runs; src/home/main.tsx attaches to it.
+    name: "landing-prerender",
+    async transformIndexHtml(html) {
+      if (!html.includes("<!--home-->")) return html;
+      const { module } = await runnerImport<{ render: () => string }>(resolve(import.meta.dirname, "src/home/ssr.tsx"), {
+        configFile: false, root: import.meta.dirname, logLevel: "error",
+      });
+      return html.replace("<!--home-->", () => module.render());
+    },
   }],
   build: {
     target: "es2022",

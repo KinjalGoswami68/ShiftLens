@@ -1,6 +1,6 @@
 // Everything the M12 rename touches lives here.
 export const PRODUCT_NAME = "ShiftLens";
-export const TAGLINE = "Your chatbot changed and nobody told you.";
+export const TAGLINE = "Stop shipping silent regressions.";
 // VITE_API_BASE overrides it for local testing against a local API (never set in the Pages build).
 export const API_BASE: string =
   (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE ?? "https://sentinelai-qqph.onrender.com";
