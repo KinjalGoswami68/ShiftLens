@@ -148,7 +148,7 @@ function IncidentShot() {
           <source srcSet="landing/app-incident-720.webp 720w, landing/app-incident.webp 1440w" sizes="(max-width: 1240px) 92vw, 1144px" width={1440} height={900} />
           <img src="landing/app-incident.webp" width={1440} height={900} loading="lazy" decoding="async"
             className="block h-auto w-full rounded-[14px]"
-            alt="Incident #9 on the demo bot: SEV2, resolved. The investigation note says prompt_change with confidence 0.90, 'Prompt version v2 adds unwanted promotional content to answers', with three findings, a suggested check and example requests. Next to it, answers from prompt v2 that open with a Winter Sale promotion, beside normal answers from v1." />
+            alt="Incident #9 on the demo bot. The investigation note says prompt_change with confidence 0.90: 'Prompt version v2 adds unwanted promotional content to answers', with three findings (answers alike 0.79, content shift 0.87, median length 206 to 313 characters), a suggested check and example requests. Next to it, answers from prompt v2 that open with a Winter Sale promotion, beside normal answers from v1." />
         </picture>
       </figure>
       <p className="mt-6 mb-0"><TextLink href={`${LINKS.demo}#/incidents/9`}>Open this incident in the live demo</TextLink></p>
