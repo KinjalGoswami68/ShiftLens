@@ -253,6 +253,22 @@ def _delta_of(chunk):
         return ""
 
 
+def _asks_for_tools(result):
+    """True when the model's reply asks for tool calls: that reply is a step, not the answer to
+    the user (sending it would store an empty or half answer)."""
+    try:
+        return bool(result.choices[0].message.tool_calls)
+    except Exception:
+        return False
+
+
+def _delta_asks_for_tools(chunk):
+    try:
+        return bool(chunk.choices[0].delta.tool_calls)
+    except Exception:
+        return False
+
+
 def _record(kwargs, answer, t0, model=None, status="ok"):
     try:
         track(_prompt_of(kwargs), answer, model_version=kwargs.get("model") or model,
@@ -265,11 +281,17 @@ class _Stream:
     """Passes every chunk through unchanged; records the joined text when the stream ends."""
     def __init__(self, inner, kwargs, t0):
         self._inner, self._kwargs, self._t0, self._parts, self._done = inner, kwargs, t0, [], False
+        self._tools = False
+
+    def _take(self, chunk):
+        self._parts.append(_delta_of(chunk))
+        self._tools = self._tools or _delta_asks_for_tools(chunk)
 
     def _finish(self):
         if not self._done:
             self._done = True
-            _record(self._kwargs, "".join(self._parts), self._t0)
+            if not self._tools:          # a tool-call reply is a step, not an answer
+                _record(self._kwargs, "".join(self._parts), self._t0)
 
     def __iter__(self):
         return self
@@ -280,7 +302,7 @@ class _Stream:
         except StopIteration:
             self._finish()
             raise
-        self._parts.append(_delta_of(chunk))
+        self._take(chunk)
         return chunk
 
     def __aiter__(self):
@@ -292,7 +314,7 @@ class _Stream:
         except StopAsyncIteration:
             self._finish()
             raise
-        self._parts.append(_delta_of(chunk))
+        self._take(chunk)
         return chunk
 
     def __enter__(self):
@@ -324,7 +346,8 @@ def _wrap_sync(orig):
                 return _Stream(iter(result) if not hasattr(result, "__next__") else result, kwargs, t0)
             except Exception:
                 return result
-        _record(kwargs, _answer_of(result), t0, model=getattr(result, "model", None))
+        if not _asks_for_tools(result):      # a tool-call reply is a step, not an answer
+            _record(kwargs, _answer_of(result), t0, model=getattr(result, "model", None))
         return result
     create.__shiftlens__ = True
     create.__wrapped__ = orig
@@ -344,7 +367,8 @@ def _wrap_async(orig):
                 return _Stream(result, kwargs, t0)
             except Exception:
                 return result
-        _record(kwargs, _answer_of(result), t0, model=getattr(result, "model", None))
+        if not _asks_for_tools(result):
+            _record(kwargs, _answer_of(result), t0, model=getattr(result, "model", None))
         return result
     create.__shiftlens__ = True
     create.__wrapped__ = orig

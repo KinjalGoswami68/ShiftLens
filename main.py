@@ -742,12 +742,6 @@ def ingest(
             detail      = "prompt cannot be empty"
         )
 
-    if not response:
-        raise HTTPException(
-            status_code = 400,
-            detail      = "response cannot be empty"
-        )
-
     quality     = data.quality_score   # optional, display only
 
     # Key first (cheap), then the expensive embedding with NO connection open,
@@ -756,10 +750,19 @@ def ingest(
     company_id = company["id"]
     meta       = _meta(data, company_id)
     meta["is_nonanswer"] = is_refusal_or_empty(response)
-    prompt_vector, response_vector = embed([prompt, response])
-    # M14 day-1 checks: no baseline needed (both vectors are L2-normalised, so dot = cosine)
-    meta["qa_relevance"] = round(float(np.dot(prompt_vector, response_vector)), 4)
-    meta["quality_flags"] = day1.check(prompt, response, meta["qa_relevance"], meta["status"])
+    # Phase 25: an empty answer or a failed call (status error/timeout/failed) is stored and
+    # counted (day-1 flags, incident rules), but never embedded, never compared with the
+    # baseline and never part of it (database.accepted_rows), and never spot-checked.
+    failed_call = not response or (meta["status"] or "") in HARD_STATUSES
+    if failed_call:
+        prompt_vector = response_vector = None
+        meta["qa_relevance"] = None
+        meta["quality_flags"] = day1.check(prompt, response, None, meta["status"])
+    else:
+        prompt_vector, response_vector = embed([prompt, response])
+        # M14 day-1 checks: no baseline needed (both vectors are L2-normalised, so dot = cosine)
+        meta["qa_relevance"] = round(float(np.dot(prompt_vector, response_vector)), 4)
+        meta["quality_flags"] = day1.check(prompt, response, meta["qa_relevance"], meta["status"])
     meta["source"] = "live"
 
     with connection() as conn:
@@ -776,7 +779,7 @@ def ingest(
         # baseline answer above the company's threshold.
         distance = similarity = None
         is_anomaly = False
-        if level != "learning" and state["baseline"] is not None:
+        if level != "learning" and state["baseline"] is not None and not failed_call:
             distance   = knn_distance(state["baseline"], response_vector)
             similarity = round(1.0 - distance, 4)
             is_anomaly = distance > state["threshold"]
@@ -840,11 +843,11 @@ def ingest(
 
     # M14 step 4: a fixed sample of answers gets an LLM spot-check in the background; the
     # context (RAG documents) goes only into that in-memory queue and is never stored.
-    if output_id is not None and spotcheck.sampled(company_id, meta["request_id"] or output_id):
+    if output_id is not None and not failed_call and spotcheck.sampled(company_id, meta["request_id"] or output_id):
         spotcheck.submit(output_id, company_id, prompt, response, data.context)
     # M15 (Munito, off unless MUNITO_API_KEY and MUNITO_FULL_COVERAGE=1): answers with context
     # that the sample above did NOT pick; stored in coverage_check, never in spot_check.
-    if output_id is not None and munito_coverage.wanted(company_id, meta["request_id"] or output_id, data.context):
+    if output_id is not None and not failed_call and munito_coverage.wanted(company_id, meta["request_id"] or output_id, data.context):
         munito_coverage.submit(output_id, company_id, prompt, response, data.context)
 
     for action in incident_msgs:

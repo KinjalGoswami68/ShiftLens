@@ -46,13 +46,18 @@ export function versionMarks(points: SeriesPoint[]): VersionMark[] {
 }
 
 export function chartSummary(points: SeriesPoint[], threshold: number | null, marks: VersionMark[]): string {
-  const n = points.length, f = points.filter(p => p.flagged).length, r = points.filter(p => p.nonanswer).length;
+  const n = points.length, f = points.filter(p => p.flagged).length;
+  const e = points.filter(p => p.error).length, z = points.filter(p => p.empty).length;
+  const r = points.filter(p => p.nonanswer && !p.error && !p.empty).length;
   if (!n) return "No answers in this time range.";
   const v = marks.length ? ` Version changes: ${marks.map(m => `${m.label} (${when(new Date(m.t * 1000).toISOString())})`).join(", ")}.` : "";
   const d0 = when(points[0].t), d1 = when(points[n - 1].t);
   return `${n} answers ${d0 === d1 ? `on ${d0}` : `from ${d0} to ${d1}`}; ${f} were past the threshold` +
     `${threshold !== null ? ` of ${threshold.toFixed(3)}` : ""}` +
-    `${r ? `; ${r} ${r === 1 ? "was a refusal or empty answer" : "were refusals or empty answers"}` : ""}.${v}`;
+    `${r ? `; ${r} ${r === 1 ? "was a refusal" : "were refusals"}` : ""}` +
+    `${e ? `; ${e} ${e === 1 ? "call" : "calls"} failed (error or timeout)` : ""}` +
+    `${z ? `; ${z} empty ${z === 1 ? "answer" : "answers"}` : ""}` +
+    `${e || z ? " (no answer to measure: marked × on the bottom line)" : ""}.${v}`;
 }
 
 export default function DistanceChart({ points, threshold, windowStart, windowEnd }: Props) {
@@ -67,6 +72,7 @@ export default function DistanceChart({ points, threshold, windowStart, windowEn
     const ys = points.map(p => p.distance);
     const flagged = points.map(p => !!p.flagged);
     const nonans = points.map(p => !!p.nonanswer);
+    const failed = points.map(p => !!p.error || !!p.empty);
     const ws = windowStart ? Date.parse(windowStart) / 1000 : null;
     const we = windowEnd ? Date.parse(windowEnd) / 1000 : xs[xs.length - 1];
     const ymax = Math.max(threshold ?? 0, ...ys.map(y => y ?? 0)) * 1.15 || 1;
@@ -102,6 +108,12 @@ export default function DistanceChart({ points, threshold, windowStart, windowEn
       ctx.setLineDash([]);
       for (let i = 0; i < xs.length; i++) {                    // answers: dot, flagged = red diamond
         const y = ys[i];
+        if (y === null && failed[i]) {                         // failed call / empty answer: red × on the bottom line
+          const px = X(xs[i]), py = top + h - 5 * r, s = 4 * r;
+          ctx.strokeStyle = C.bad; ctx.lineWidth = 1.5 * r; ctx.beginPath();
+          ctx.moveTo(px - s, py - s); ctx.lineTo(px + s, py + s); ctx.moveTo(px + s, py - s); ctx.lineTo(px - s, py + s); ctx.stroke();
+          continue;
+        }
         if (y === null) continue;
         const px = X(xs[i]), py = Y(y);
         if (flagged[i]) {
@@ -142,7 +154,8 @@ export default function DistanceChart({ points, threshold, windowStart, windowEn
       <figcaption className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-subtle mt-3">
         <span className="inline-flex items-center gap-1.5"><svg width="10" height="10" aria-hidden><circle cx="5" cy="5" r="2.5" style={{ fill: "var(--t-subtle)" }} /></svg>answer</span>
         <span className="inline-flex items-center gap-1.5"><svg width="12" height="12" aria-hidden><path d="M6 1 11 6 6 11 1 6z" style={{ fill: "var(--t-bad)" }} /></svg>flagged answer</span>
-        <span className="inline-flex items-center gap-1.5"><svg width="12" height="12" aria-hidden><circle cx="6" cy="6" r="4" fill="none" style={{ stroke: "var(--t-bad)" }} strokeWidth="1.5" /></svg>refusal or empty</span>
+        <span className="inline-flex items-center gap-1.5"><svg width="12" height="12" aria-hidden><circle cx="6" cy="6" r="4" fill="none" style={{ stroke: "var(--t-bad)" }} strokeWidth="1.5" /></svg>refusal</span>
+        <span className="inline-flex items-center gap-1.5"><svg width="12" height="12" aria-hidden><path d="M2 2 10 10M10 2 2 10" style={{ stroke: "var(--t-bad)" }} strokeWidth="1.5" /></svg>failed call or empty answer</span>
         <span className="inline-flex items-center gap-1.5"><svg width="18" height="10" aria-hidden><line x1="0" y1="5" x2="18" y2="5" style={{ stroke: "var(--t-subtle)" }} strokeDasharray="4 3" /></svg>threshold</span>
         {windowStart && <span className="inline-flex items-center gap-1.5"><svg width="14" height="10" aria-hidden><rect width="14" height="10" style={{ fill: "var(--t-bad)" }} opacity=".15" /></svg>incident</span>}
         <span className="inline-flex items-center gap-1.5"><svg width="10" height="12" aria-hidden><line x1="5" y1="0" x2="5" y2="12" style={{ stroke: "var(--t-muted)" }} strokeDasharray="3 2" /></svg>version change</span>

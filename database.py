@@ -1041,6 +1041,7 @@ def get_rows_missing_embeddings(conn, limit=200, company_id=None):
     sql = """
         SELECT id, prompt, response FROM outputs
         WHERE  (prompt_embedding IS NULL OR response_embedding IS NULL)
+        AND    btrim(coalesce(response, '')) <> '' AND lower(coalesce(status, '')) NOT IN ('error', 'timeout', 'failed', 'failure')      -- failed calls and empty answers are never embedded
     """
     args = []
     if company_id is not None:
@@ -1086,6 +1087,7 @@ def get_baseline_outputs(conn, company_id, limit=500):
         WHERE company_id    = %s
         AND   is_anomaly    = 0
         AND   (quality_score IS NULL OR quality_score > 6.0)
+        AND   btrim(coalesce(response, '')) <> '' AND lower(coalesce(status, '')) NOT IN ('error', 'timeout', 'failed', 'failure')
         ORDER BY timestamp ASC
         LIMIT %s
     """, (int(company_id), int(limit)))
@@ -1435,7 +1437,8 @@ def accepted_rows(conn, company_id, limit=500, older_than_hours=None):
     (id, ts, vector, response, latency_ms)."""
     cursor = conn.cursor()
     sql = """SELECT id, "timestamp", response_embedding, response, latency_ms FROM outputs
-             WHERE company_id = %s AND is_anomaly = 0 AND response_embedding IS NOT NULL"""
+             WHERE company_id = %s AND is_anomaly = 0 AND response_embedding IS NOT NULL
+             AND btrim(coalesce(response, '')) <> '' AND lower(coalesce(status, '')) NOT IN ('error', 'timeout', 'failed', 'failure')"""            # phase 25: never failed calls or empty answers
     args = [int(company_id)]
     if older_than_hours is not None:
         sql += """ AND "timestamp" < now() - make_interval(hours => %s)"""
@@ -1597,13 +1600,15 @@ def distance_series(conn, company_id, start, end, limit=600):
     """Per-answer points for a chart: time, distance to normal, flags, versions."""
     cursor = conn.cursor()
     cursor.execute("""
-        SELECT "timestamp", request_id, id, similarity, is_anomaly, is_nonanswer, prompt_version, model_version
+        SELECT "timestamp", request_id, id, similarity, is_anomaly, is_nonanswer, prompt_version, model_version,
+               lower(coalesce(status, '')) IN ('error', 'timeout', 'failed', 'failure'), btrim(coalesce(response, '')) = ''
         FROM outputs WHERE company_id = %s AND "timestamp" BETWEEN %s AND %s
         ORDER BY "timestamp" LIMIT %s
     """, (int(company_id), start, end, int(limit)))
     return [{"t": r[0], "request_id": r[1] or f"out-{r[2]}",
              "distance": None if r[3] is None else round(1.0 - float(r[3]), 4),
-             "flagged": bool(r[4]), "nonanswer": bool(r[5]), "prompt_version": r[6], "model_version": r[7]}
+             "flagged": bool(r[4]), "nonanswer": bool(r[5]), "prompt_version": r[6], "model_version": r[7],
+             "error": bool(r[8]), "empty": bool(r[9]) and not r[8]}
             for r in cursor.fetchall()]
 
 
@@ -1628,13 +1633,19 @@ def bot_counts(conn, company_id):
         SELECT count(*),
                count(*) FILTER (WHERE "timestamp" > now() - interval '24 hours'),
                count(*) FILTER (WHERE "timestamp" > now() - interval '24 hours' AND is_anomaly = 1),
-               count(*) FILTER (WHERE "timestamp" > now() - interval '24 hours' AND is_nonanswer),
-               max("timestamp")
+               count(*) FILTER (WHERE "timestamp" > now() - interval '24 hours' AND is_nonanswer
+                                AND lower(coalesce(status, '')) NOT IN ('error', 'timeout', 'failed', 'failure')),
+               max("timestamp"),
+               count(*) FILTER (WHERE "timestamp" > now() - interval '24 hours'
+                                AND lower(coalesce(status, '')) IN ('error', 'timeout', 'failed', 'failure')),
+               count(*) FILTER (WHERE "timestamp" > now() - interval '24 hours' AND btrim(coalesce(response, '')) = ''
+                                AND lower(coalesce(status, '')) NOT IN ('error', 'timeout', 'failed', 'failure'))
         FROM outputs WHERE company_id = %s
     """, (int(company_id),))
-    total, day, flagged, nonans, last = cursor.fetchone()
+    total, day, flagged, nonans, last, errors, empty = cursor.fetchone()
     cursor.execute("SELECT count(*) FROM incidents WHERE company_id = %s AND status = 'open'", (int(company_id),))
     open_n = cursor.fetchone()[0]
     return {"answers_total": total, "answers_24h": day, "flagged_24h": flagged, "nonanswers_24h": nonans,
             "flagged_rate_24h": round(flagged / day, 4) if day else None, "last_answer_at": last,
+            "errors_24h": errors, "empty_24h": empty,
             "open_incidents": open_n}

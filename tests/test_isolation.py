@@ -386,6 +386,38 @@ class DemoAndAdmin(Base):
             self.check("admin", method, path, "wrong admin token", {"X-Admin-Token": "wrong"}, {401})
 
 
+class FailedCallsInDatabase(Base):
+    """Phase 25 on a real Postgres: a failed call and an empty answer sent through /ingest are
+    stored and counted, but never enter the baseline and are never queued for embedding."""
+
+    def test_failed_calls_stay_out_of_the_baseline(self):
+        k, a = {"X-API-Key": self.keys["A"]}, self.bots["A"]
+        with self.db.connection() as c:
+            before = {r[0] for r in self.db.accepted_rows(c, a)}
+        for body in ({"prompt": "where is order 7?", "response": "", "status": "error", "request_id": "A-err"},
+                     {"prompt": "where is order 8?", "response": "", "request_id": "A-empty"},
+                     {"prompt": "where is order 9?", "response": "It ships today.", "request_id": "A-ok"}):
+            self.check("failed calls", "POST", "/ingest", f"bot key of A ({body['request_id']})", k, {200}, body)
+        with self.db.connection() as c:
+            cur = c.cursor()
+            cur.execute("""SELECT request_id, id, response_embedding IS NULL, quality_flags, is_nonanswer FROM outputs
+                           WHERE company_id = %s AND request_id IN ('A-err', 'A-empty', 'A-ok')""", (a,))
+            rows = {r[0]: r[1:] for r in cur.fetchall()}
+            after = {r[0] for r in self.db.accepted_rows(c, a)}
+            to_embed = {r[0] for r in self.db.get_rows_missing_embeddings(c, company_id=a)}
+            counts = self.db.bot_counts(c, a)
+        self.assertEqual(set(rows), {"A-err", "A-empty", "A-ok"})
+        self.assertEqual(rows["A-err"][1:], (True, ["error"], True))
+        self.assertEqual(rows["A-empty"][1:], (True, ["empty"], True))
+        new = after - before
+        ok = rows["A-err"][0] not in after and rows["A-empty"][0] not in after and rows["A-ok"][0] in new
+        RESULTS.append(("failed calls", "baseline rows after an errored call, an empty answer and a normal one",
+                        "database", "normal one only", ", ".join(sorted(k for k, v in rows.items() if v[0] in after)), ok))
+        self.assertTrue(ok)
+        self.assertFalse({rows["A-err"][0], rows["A-empty"][0]} & to_embed)   # never queued for embedding
+        self.assertGreaterEqual(counts["errors_24h"], 1); self.assertGreaterEqual(counts["empty_24h"], 1)
+
+
 class DatabaseLock(Base):
     """The second lock: the app role with row-level rules, queried directly."""
 

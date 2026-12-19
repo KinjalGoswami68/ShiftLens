@@ -37,7 +37,8 @@ One chatbot exchange. Only `prompt` and `response` are required.
 
 | field | type | notes |
 |---|---|---|
-| prompt, response | string | required, non-empty |
+| prompt | string | required, non-empty |
+| response | string | required; may be empty (an empty answer, or a call that failed) |
 | request_id | string <= 128 | a repeat is a no-op (`status: duplicate`) |
 | prompt_version, model_version | string <= 128 | enables the version-regression check |
 | status | string <= 32 | `ok`, `error`, `timeout`, ...; errors count as hard failures |
@@ -54,6 +55,13 @@ Response: `status` (`learning` / `provisional` / `ready` / `duplicate`), `learni
 `garbled`, `language`, `too_long`, `too_short`, `low_relevance`), from the first answer on, before
 the bot is ready; a high rate over the last 30 minutes (at least 10 answers) opens a SEV3
 incident. `qa_relevance`: question/answer cosine similarity (below 0.55 = `low_relevance`).
+
+A failed call (`status` `error`, `timeout`, `failed` or `failure`) or an empty `response` is
+stored and counted, flagged `error` or `empty`, and counts toward the incident rules (from the
+first answer: 20% errors, or 20% empty answers, among at least 10 answers in 30 minutes open a
+SEV3; once the bot is ready, 5 failed calls in 30 minutes open a SEV1). It is never embedded, never compared with the bot's normal answers (`distance` is null),
+never part of the baseline, and never spot-checked. The SDK sends a failed OpenAI/Groq call this
+way by itself, and never sends a reply that only asks for a tool (that is a step, not an answer).
 
 ### POST /ingest/batch  (auth)
 Import past answers to build the baseline at once instead of waiting for live traffic.

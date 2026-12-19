@@ -27,8 +27,14 @@ def completion(text, model="m-1"):
     return Obj(model=model, choices=[Obj(message=Obj(content=text))])
 
 
-def chunk(text):
-    return Obj(choices=[Obj(delta=Obj(content=text))])
+def chunk(text, tool_calls=None):
+    return Obj(choices=[Obj(delta=Obj(content=text, tool_calls=tool_calls))])
+
+
+def tool_reply(text=None, model="m-1"):
+    """A reply that asks for a tool (content None, or a short preamble, plus tool_calls)."""
+    call = Obj(id="call_1", type="function", function=Obj(name="search_orders", arguments='{"order": "A1"}'))
+    return Obj(model=model, choices=[Obj(message=Obj(content=text, tool_calls=[call]))])
 
 
 def fake_openai():
@@ -39,8 +45,13 @@ def fake_openai():
         def create(self, **kwargs):
             if kwargs.get("fail"):
                 raise RuntimeError("provider down")
+            asks = kwargs.get("tools") and kwargs["messages"][-1]["role"] == "user"
             if kwargs.get("stream"):
+                if asks:
+                    return iter([chunk(None, [Obj(index=0, id="call_1")]), chunk(None, [Obj(index=0)])])
                 return iter([chunk("Hel"), chunk("lo"), chunk(None)])
+            if asks:
+                return tool_reply(kwargs.get("preamble"), kwargs.get("model"))
             return completion("Hello!", kwargs.get("model"))
 
     class AStream:
@@ -52,6 +63,8 @@ def fake_openai():
 
     class AsyncCompletions:
         async def create(self, **kwargs):
+            if kwargs.get("tools") and kwargs["messages"][-1]["role"] == "user":
+                return tool_reply(None, kwargs.get("model"))
             if kwargs.get("stream"):
                 return AStream([chunk("As"), chunk("ync")])
             return completion("Async hello", kwargs.get("model"))
@@ -125,6 +138,30 @@ class SDK(unittest.TestCase):
         self.sl.track = boom
         out = self.oa.Completions().create(model="m", messages=MSGS)
         self.assertEqual(out.choices[0].message.content, "Hello!")
+
+    def test_tool_call_replies_are_not_sent_as_answers(self):
+        """Phase 25: a reply that asks for a tool is a step, not the answer; only the final
+        answer of the loop is sent (once, with the user's question)."""
+        self.sl.init(api_key="sk-test"); self.sl.auto()
+        tools = [{"type": "function", "function": {"name": "search_orders", "parameters": {}}}]
+        c = self.oa.Completions()
+        first = c.create(model="m", messages=MSGS, tools=tools)
+        self.assertEqual(first.choices[0].message.tool_calls[0].function.name, "search_orders")   # unchanged
+        c.create(model="m", messages=MSGS, tools=tools, preamble="Let me check that order.")       # text + tool call
+        list(c.create(model="m", messages=MSGS, tools=tools, stream=True))                         # streamed tool call
+        loop = MSGS + [{"role": "assistant", "tool_calls": [{"id": "call_1"}]},
+                       {"role": "tool", "tool_call_id": "call_1", "content": "ships tomorrow"}]
+        c.create(model="m", messages=loop, tools=tools)
+        sent = self.wait_sent(1)
+        time.sleep(0.2)
+        self.assertEqual([(x["prompt"], x["response"]) for x in self.sent], [("Can I return my phone?", "Hello!")])
+
+    def test_async_tool_call_reply_is_not_sent(self):
+        self.sl.init(api_key="sk-test"); self.sl.auto()
+        tools = [{"type": "function", "function": {"name": "search_orders", "parameters": {}}}]
+        asyncio.run(self.oa.AsyncCompletions().create(model="m", messages=MSGS, tools=tools))
+        time.sleep(0.2)
+        self.assertEqual(self.sent, [])
 
     def test_stream_passes_chunks_and_records_joined_text(self):
         self.sl.init(api_key="sk-test"); self.sl.auto()
