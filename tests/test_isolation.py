@@ -123,7 +123,7 @@ class Base(unittest.TestCase):
             lim.hits.clear()
         with self.db.connection() as c:
             cur = c.cursor()
-            self.keys, self.bots, self.inc, self.inv = {}, {}, {}, {}
+            self.keys, self.bots, self.inc, self.inv, self.runs = {}, {}, {}, {}, {}
             for name, owner in (("A", UA), ("B", UB), ("C", None), ("Volt", UA)):
                 r = self.db.register_company(c, f"Bot {name}")
                 self.keys[name], self.bots[name] = r["api_key"], r["company_id"]
@@ -133,6 +133,10 @@ class Base(unittest.TestCase):
                 for k in range(3):
                     cur.execute("""INSERT INTO outputs (company_id, prompt, response, request_id)
                                    VALUES (%s, %s, %s, %s)""", (cid, f"q {text}", f"a {text} {k}", f"{name}-{k}"))
+                cur.execute("""INSERT INTO agent_runs (company_id, request_id, steps_count, steps)
+                               VALUES (%s, %s, 1, %s) RETURNING id""",
+                            (cid, f"run-{name}", json.dumps([[f"tool {text}", True, 5, "exact", None]])))
+                self.runs[name] = cur.fetchone()[0]
                 cur.execute("""INSERT INTO incidents (company_id, status, severity, opened_at, last_signal_at, reasons)
                                VALUES (%s, 'open', 2, now() - interval '1 hour', now(), %s) RETURNING id""",
                             (cid, json.dumps([f"reason {text}"])))
@@ -200,6 +204,8 @@ class AccountRoutes(Base):
             ("POST", f"/me/bots/{b}/slack", {"webhook": None}),
             ("POST", f"/me/bots/{b}/alerts", {"destination": None}),
             ("POST", f"/me/bots/{b}/alerts/test", None),
+            ("GET", f"/me/bots/{b}/runs", None),
+            ("GET", f"/me/bots/{b}/runs/{self.runs['B']}", None),
             ("POST", f"/me/bots/{b}/key/rotate", None),
             ("POST", f"/me/bots/{b}/key/revoke", None),
             ("DELETE", f"/me/bots/{b}", None),
@@ -336,6 +342,16 @@ class KeyRoutes(Base):
         self.check("bot key", "POST", "/bot/alerts/test", "bot key of A (A has no destination)", k, {409})
         self.check("bot key", "POST", "/bot/alerts", "bot key of A, webhook to a private address", k, {400},
                    {"destination": "webhook", "url": "https://10.0.0.1/hook"})
+        self.check("bot key", "GET", f"/runs/{self.runs['B']}", "bot key of A (B's run id)", k, {404})
+        self.check("bot key", "GET", "/runs", "bot key of A (own runs only)", k, {200})
+        r = self.check("bot key", "POST", "/runs", "bot key of A (stores to A only)", k, {200},
+                       {"question": "where is order 5?", "answer": "It ships today.", "request_id": "A-run-new",
+                        "steps": [{"tool": "search_orders", "ok": True, "ms": 40}], "model_calls": 2})
+        with self.db.connection() as c:
+            cur = c.cursor()
+            cur.execute("SELECT company_id, output_id IS NOT NULL FROM agent_runs WHERE request_id = 'A-run-new'")
+            self.assertEqual(cur.fetchall(), [(self.bots["A"], True)])
+        self.check("bot key", "GET", f"/runs/{r.json()['run']['id']}", "bot key of A (its new run)", k, {200})
         self.check("bot key", "POST", "/ingest", "bot key of A (stores to A only)", k, {200},
                    {"prompt": "hello", "response": "hi", "request_id": "A-new"})
         self.check("bot key", "DELETE", "/company", "bot key of A (deletes A only)", k, {200})
@@ -421,7 +437,7 @@ class FailedCallsInDatabase(Base):
 class DatabaseLock(Base):
     """The second lock: the app role with row-level rules, queried directly."""
 
-    TABLES = ("outputs", "alerts", "incidents", "investigations", "bot_settings", "digests", "baseline_reviews",
+    TABLES = ("outputs", "alerts", "incidents", "investigations", "bot_settings", "digests", "baseline_reviews", "agent_runs",
               "munito_topics", "weekly_reports")
 
     def record(self, what, who, expected, got, ok):

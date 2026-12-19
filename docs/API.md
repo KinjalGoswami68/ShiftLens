@@ -63,6 +63,39 @@ SEV3; once the bot is ready, 5 failed calls in 30 minutes open a SEV1). It is ne
 never part of the baseline, and never spot-checked. The SDK sends a failed OpenAI/Groq call this
 way by itself, and never sends a reply that only asks for a tool (that is a step, not an answer).
 
+### POST /runs  (auth)
+One agent run: everything the agent did to answer one user question. The final answer is stored
+and checked exactly like `POST /ingest` (it is an ordinary answer in the bot's history), and the
+run is stored with it in the same transaction.
+
+```json
+{"question": "Where is order A1?", "answer": "It ships tomorrow.",
+ "steps": [{"tool": "search_orders", "ok": true, "ms": 120, "args_hash": "9f2c41d07a3be611"},
+           {"tool": "get_refund_policy", "ok": null, "ms": 80, "status_source": "guessed"}],
+ "model_calls": 3, "status": "ok", "duration_ms": 2400, "request_id": "run-123",
+ "prompt_version": "v1", "model_version": "openai/gpt-oss-20b", "tools_version": "t-3f2a9c1e"}
+```
+
+| field | notes |
+|---|---|
+| question | required, non-empty |
+| answer | the final answer; may be empty (then it is an empty answer, or a failed call with `status` `error`/`timeout`) |
+| steps | at most 100, in order: `tool` (name, 1-100 chars), `ok` (true / false / null = unknown), `ms`, `status_source` (`exact` from your code, `guessed` by the SDK from the tool result's text), `args_hash` (a keyed hash of the arguments, letters, digits, `-` and `_`, to spot the same call repeated) |
+| model_calls | model calls in the run (default 1) |
+| status | `ok`, `error`, `timeout` or `incomplete` (the run never reached a final answer) |
+| request_id, prompt_version, model_version, tools_version, session_id, context | as in `/ingest`; `tools_version` names the tool definitions (the SDK hashes them) |
+
+Tool arguments and tool results are never accepted or stored: unknown fields in a step are
+ignored. Answer: the `/ingest` answer plus `"run": {"id", "steps", "failed_steps", "max_repeat"}`
+(`max_repeat`: the most calls of one tool with the same arguments). A repeated `request_id` stores
+nothing new.
+
+### GET /runs?limit=50  (auth)  ·  GET /runs/{id}  (auth)  ·  GET /me/bots/{id}/runs[/{run_id}]  (signed in)
+`{"company", "runs": [{"id", "request_id", "created_at", "status", "prompt_version", "model_version",
+"tools_version", "model_calls", "steps_count", "failed_steps", "max_repeat", "duration_ms", "tools"}]}`,
+newest first. One run adds `steps` (`tool`, `ok`, `ms`, `status_source`, `args_hash`), `question`,
+`answer`, `quality_flags`, `distance` and `flagged` (from its answer). Another bot's run: 404.
+
 ### POST /ingest/batch  (auth)
 Import past answers to build the baseline at once instead of waiting for live traffic.
 `{"answers": [{"prompt", "response", "t"? (ISO time), "request_id"?, "prompt_version"?,

@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 import hashlib
+import uuid
 from starlette.concurrency import run_in_threadpool
 import re
 from collections import deque
@@ -49,6 +50,9 @@ from database import (
     get_alert_destination,
     set_alert_destination,
     get_webhook_secret,
+    save_run,
+    list_runs,
+    get_run,
     get_past_investigations,
     fetch_window,
     record_llm_usage, llm_usage_today,
@@ -742,11 +746,18 @@ def ingest(
             detail      = "prompt cannot be empty"
         )
 
-    quality     = data.quality_score   # optional, display only
-
     # Key first (cheap), then the expensive embedding with NO connection open,
     # then one connection for all reads and writes.
-    company    = _authenticate(x_api_key)
+    return _ingest_core(_authenticate(x_api_key), data)
+
+
+def _ingest_core(company, data, after_save=None):
+    """One answer, after the key check: store, detect, incident. `after_save(conn, output_id)`
+    runs inside the same transaction once the answer is stored (POST /runs stores the run
+    there); its result is returned under "run"."""
+    prompt   = data.prompt.strip()   if data.prompt   else ""
+    response = data.response.strip() if data.response else ""
+    quality    = data.quality_score   # optional, display only
     company_id = company["id"]
     meta       = _meta(data, company_id)
     meta["is_nonanswer"] = is_refusal_or_empty(response)
@@ -814,6 +825,7 @@ def ingest(
         )
         if output_id is None:   # lost a race with an identical retry
             is_anomaly = drift_alert = False
+        extra = after_save(conn, output_id) if (after_save and output_id is not None) else None
 
         # Every alarm is stored for the dashboard (provisional and ready).
         if is_anomaly:
@@ -872,8 +884,104 @@ def ingest(
         "company"         : company["company_name"],
         "id"              : output_id,
         "request_id"      : meta["request_id"],
-        "timestamp"       : datetime.now(timezone.utc).isoformat(timespec="seconds")
+        "timestamp"       : datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        **({"run": extra} if after_save else {}),
     }
+
+
+# ---------------------------------------------------------------------------
+# Phase 25: agent runs. One run = one user question: model calls, tool steps, one final answer.
+# Tool arguments and results are never sent or stored: per step only the tool name, ok/error,
+# duration, whether that status was exact or guessed by the SDK, and a keyed hash of the
+# arguments (made on the client with a secret the server never sees).
+# ---------------------------------------------------------------------------
+RUN_MAX_STEPS = 100
+
+
+class RunStep(BaseModel):
+    tool         : str = Field(..., min_length=1, max_length=100)
+    ok           : Optional[bool] = Field(None, description="true / false; null when unknown")
+    ms           : Optional[int] = Field(None, ge=0, le=3_600_000, description="duration; approximate when guessed")
+    status_source: Literal["exact", "guessed"] = Field("exact", description="exact: from your code; guessed: by the SDK")
+    args_hash    : Optional[str] = Field(None, max_length=64, pattern=r"^[A-Za-z0-9_-]+$",
+                                         description="keyed hash of the arguments, to spot repeated calls")
+
+
+class RunBody(BaseModel):
+    question      : str = Field(..., min_length=1, max_length=20000)
+    answer        : str = Field("", max_length=20000, description="the final answer; may be empty")
+    steps         : list[RunStep] = Field(default_factory=list, max_length=RUN_MAX_STEPS)
+    model_calls   : int = Field(1, ge=0, le=1000)
+    status        : Literal["ok", "error", "timeout", "incomplete"] = "ok"
+    duration_ms   : Optional[int] = Field(None, ge=0, le=3_600_000)
+    request_id    : Optional[str] = Field(None, max_length=128)
+    prompt_version: Optional[str] = Field(None, max_length=128)
+    model_version : Optional[str] = Field(None, max_length=128)
+    tools_version : Optional[str] = Field(None, max_length=128)
+    session_id    : Optional[str] = Field(None, max_length=256)
+    context       : Optional[str] = Field(None, max_length=20000)
+
+
+def run_summary(steps):
+    """(failed_steps, max_repeat): calls that failed, and the most calls of one tool with the
+    same arguments (same tool when no argument hash was sent) in this run."""
+    failed = sum(1 for st in steps if st.ok is False)
+    counts = {}
+    for st in steps:
+        key = (st.tool, st.args_hash)
+        counts[key] = counts.get(key, 0) + 1
+    return failed, max(counts.values(), default=0)
+
+
+@app.post("/runs")
+def post_run(data: RunBody, x_api_key: Optional[str] = Header(None)):
+    """One agent run: its final answer is checked exactly like POST /ingest (same row in
+    outputs, same detection), and the run with its steps is stored in the same transaction."""
+    _require_api_key(x_api_key)
+    if not data.question.strip():
+        raise HTTPException(status_code=400, detail="question cannot be empty")
+    company = _authenticate(x_api_key)
+    rid = (data.request_id or "").strip() or f"run-{uuid.uuid4()}"
+    failed, repeat = run_summary(data.steps)
+    run = {"request_id": rid, "status": data.status, "prompt_version": data.prompt_version,
+           "model_version": data.model_version, "tools_version": data.tools_version,
+           "model_calls": data.model_calls, "steps_count": len(data.steps), "failed_steps": failed,
+           "max_repeat": repeat, "duration_ms": data.duration_ms,
+           "steps": [[st.tool, st.ok, st.ms, st.status_source, st.args_hash] for st in data.steps]}
+    answer = OutputData(prompt=data.question, response=data.answer, request_id=rid,
+                        prompt_version=data.prompt_version, model_version=data.model_version,
+                        status=data.status, latency_ms=data.duration_ms, session_id=data.session_id,
+                        context=data.context)
+
+    def store(conn, output_id):
+        run_id = save_run(conn, company["id"], output_id, run)
+        return {"id": run_id, "steps": run["steps_count"], "failed_steps": failed, "max_repeat": repeat}
+    return _ingest_core(company, answer, after_save=store)
+
+
+def _runs_for(company, limit):
+    with connection(scope=company.get("_scope")) as conn:
+        return {"company": company["company_name"], "runs": list_runs(conn, company["id"], max(1, min(int(limit), 200)))}
+
+
+def _run_for(company, run_id):
+    with connection(scope=company.get("_scope")) as conn:
+        run = get_run(conn, company["id"], run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    return {"company": company["company_name"], "run": run}
+
+
+@app.get("/runs")
+def runs_list(x_api_key: Optional[str] = Header(None), limit: int = 50):
+    _require_api_key(x_api_key)
+    return _runs_for(_authenticate(x_api_key), limit)
+
+
+@app.get("/runs/{run_id}")
+def run_detail(run_id: int, x_api_key: Optional[str] = Header(None)):
+    _require_api_key(x_api_key)
+    return _run_for(_authenticate(x_api_key), run_id)
 
 
 def _meta(data, company_id):
@@ -1767,6 +1875,16 @@ def me_bot_alerts(bot_id: int, data: AlertsBody, request: Request, authorization
 @app.post("/me/bots/{bot_id}/alerts/test")
 def me_bot_alerts_test(bot_id: int, request: Request, authorization: Optional[str] = Header(None)):
     return _test_alert_for(_my_bot(_current_user(request, authorization), bot_id))
+
+
+@app.get("/me/bots/{bot_id}/runs")
+def me_bot_runs(bot_id: int, request: Request, authorization: Optional[str] = Header(None), limit: int = 50):
+    return _runs_for(_my_bot(_current_user(request, authorization), bot_id), limit)
+
+
+@app.get("/me/bots/{bot_id}/runs/{run_id}")
+def me_bot_run(bot_id: int, run_id: int, request: Request, authorization: Optional[str] = Header(None)):
+    return _run_for(_my_bot(_current_user(request, authorization), bot_id), run_id)
 
 
 @app.delete("/me/bots/{bot_id}")
