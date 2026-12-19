@@ -482,7 +482,8 @@ class DatabaseLock(Base):
             secretbox.decrypt(raw, f"bot_settings.discord_webhook:{self.bots['B']}")
         with self.assertRaises(Exception):
             secretbox.decrypt(raw, f"bot_settings.slack_webhook:{self.bots['A']}")
-        AccountRoutes.assert_b_untouched(self)
+        with self.db.connection() as c:                # B's own setting is untouched by A's change
+            self.assertEqual(self.db.get_alert_destination(c, self.bots["B"]), ("slack", HOOK_B))
 
     def assert_denied(self, scope, sql, what, who):
         got = "allowed"
