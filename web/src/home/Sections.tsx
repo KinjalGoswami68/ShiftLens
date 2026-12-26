@@ -13,7 +13,7 @@ function Label({ children }: { children: ReactNode }) {
 
 function Heading({ id, children }: { id: string; children: ReactNode }) {
   return (
-    <h2 id={id} className="m-0 max-w-[760px] font-disp text-[48px] leading-[1.08] font-semibold tracking-[-.035em] text-balance phone:text-[30px] phone:leading-[1.12]">
+    <h2 id={id} className="m-0 max-w-[760px] font-disp text-[48px] leading-[1.08] font-bold tracking-[-.035em] text-balance phone:text-[30px] phone:leading-[1.12]">
       {children}
     </h2>
   );
@@ -67,7 +67,7 @@ function Facts() {
       <ul className="mx-auto m-0 grid max-w-[1160px] list-none grid-cols-4 gap-4 p-0 max-[1100px]:grid-cols-2 phone:grid-cols-1">
         {FACTS.map(f => (
           <li key={f} className={`${CARD} flex items-center p-6 text-left`}>
-            <h3 className="m-0 font-disp text-[19px] leading-[1.3] font-semibold tracking-[-.015em]">{f}</h3>
+            <h3 className="m-0 font-disp text-[19px] leading-[1.3] font-bold tracking-[-.015em]">{f}</h3>
           </li>
         ))}
       </ul>
@@ -124,7 +124,7 @@ function HowItWorks() {
         {STEPS.map(s => (
           <li key={s.n} className={`${CARD} p-7 phone:p-6`}>
             <span className="inline-flex h-8 items-center rounded-full bg-chip px-3 font-mono text-[13px] font-medium">{s.n}</span>
-            <h3 className="mt-4 mb-0 font-disp text-[22px] leading-[1.2] font-semibold tracking-[-.02em]">{s.t}</h3>
+            <h3 className="mt-4 mb-0 font-disp text-[22px] leading-[1.2] font-bold tracking-[-.02em]">{s.t}</h3>
             <p className="mt-3 mb-0 text-[15.5px] leading-[1.6] text-mut">{s.d}</p>
           </li>
         ))}
@@ -173,7 +173,7 @@ const MISSES = [
 function ScoreList({ title, items }: { title: string; items: readonly string[] }) {
   return (
     <div className={`${CARD} p-7 text-left phone:p-6`}>
-      <h3 className="m-0 font-disp text-[22px] leading-[1.2] font-semibold tracking-[-.02em]">{title}</h3>
+      <h3 className="m-0 font-disp text-[22px] leading-[1.2] font-bold tracking-[-.02em]">{title}</h3>
       <ul className="mt-4 mb-0 flex list-disc flex-col gap-2.5 pl-5 text-[15.5px] leading-[1.55] text-mut marker:text-acc">
         {items.map(t => <li key={t}>{t}</li>)}
       </ul>
@@ -268,7 +268,7 @@ function Closing() {
   return (
     <section aria-labelledby="close-h" className={`${PAD} pt-10 pb-24 phone:pb-16`}>
       <div className={`${CARD} mx-auto flex max-w-[1000px] flex-col items-center gap-5 px-8 py-16 text-center phone:px-4 phone:py-12`}>
-        <h2 id="close-h" className="m-0 max-w-[700px] font-disp text-[48px] leading-[1.08] font-semibold tracking-[-.035em] text-balance phone:text-[30px]">
+        <h2 id="close-h" className="m-0 max-w-[700px] font-disp text-[48px] leading-[1.08] font-bold tracking-[-.035em] text-balance phone:text-[30px]">
           Try it on your own bot.
         </h2>
         <p className="m-0 text-[18px] leading-[1.55] text-mut phone:text-[16px]">Two lines of Python. Free.</p>
@@ -297,7 +297,7 @@ function Footer() {
     <footer className={`${PAD} border-t border-line py-14 phone:py-10`}>
       <div className="mx-auto grid max-w-[1160px] grid-cols-[1.4fr_repeat(4,1fr)] gap-8 max-[900px]:grid-cols-2 phone:gap-7">
         <div className="max-[900px]:col-span-2">
-          <p className="m-0 font-disp text-[20px] font-semibold tracking-[-.02em]">ShiftLens</p>
+          <p className="m-0 font-disp text-[20px] font-bold tracking-[-.04em]">ShiftLens</p>
           <p className="mt-2 mb-0 max-w-[260px] text-[14.5px] leading-[1.55] text-mut">Know when a prompt or model change shifts your chatbot's answers.</p>
         </div>
         {COLS.map(c => (

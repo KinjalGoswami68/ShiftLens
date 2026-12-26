@@ -74,7 +74,7 @@ export function Header() {
   return (
     <header className="relative z-10 flex h-20 flex-none items-center justify-between px-[72px] phone:h-16 phone:px-5">
       <a href="./" aria-label="ShiftLens home"
-        className="flex items-center gap-2.5 font-disp text-[20px] font-semibold tracking-[-.02em] phone:gap-2 phone:text-[18px]">
+        className="flex items-center gap-2.5 font-disp text-[20px] font-bold tracking-[-.04em] phone:gap-2 phone:text-[18px]">
         <Eye className="phone:size-[30px]" />
         ShiftLens
       </a>

@@ -5,7 +5,7 @@
 @source "./";
 
 /* ---- fonts: self-hosted latin woff2 (SIL Open Font Licence, public/fonts/OFL-*.txt) ---- */
-@font-face { font-family: "Bricolage Grotesque"; font-weight: 600; font-display: swap; src: url("/fonts/bricolage-grotesque-600.woff2") format("woff2"); }
+@font-face { font-family: "Manrope"; font-weight: 700; font-display: swap; src: url("/fonts/manrope-700.woff2") format("woff2"); }
 @font-face { font-family: "Geist"; font-weight: 400; font-display: swap; src: url("/fonts/geist-400.woff2") format("woff2"); }
 @font-face { font-family: "Geist"; font-weight: 500; font-display: swap; src: url("/fonts/geist-500.woff2") format("woff2"); }
 @font-face { font-family: "Geist"; font-weight: 600; font-display: swap; src: url("/fonts/geist-600.woff2") format("woff2"); }
@@ -13,7 +13,7 @@
 @font-face { font-family: "Geist Mono"; font-weight: 500; font-display: swap; src: url("/fonts/geist-mono-500.woff2") format("woff2"); }
 /* Fallbacks sized to the real fonts' metrics (measured against Arial / Arial Bold / Courier New),
    so the text does not move when the real font arrives. */
-@font-face { font-family: "Bricolage fallback"; src: local("Arial Bold"), local("Arial-BoldMT"), local("Helvetica Bold"); size-adjust: 100.71%; ascent-override: 92.35%; descent-override: 26.81%; line-gap-override: 0%; }
+@font-face { font-family: "Manrope fallback"; src: local("Arial Bold"), local("Arial-BoldMT"), local("Helvetica Bold"); size-adjust: 100.87%; ascent-override: 105.68%; descent-override: 29.74%; line-gap-override: 0%; }
 @font-face { font-family: "Geist fallback"; src: local("Arial"), local("ArialMT"), local("Helvetica"); size-adjust: 105.31%; ascent-override: 95.43%; descent-override: 28.01%; line-gap-override: 0%; }
 @font-face { font-family: "Geist Mono fallback"; src: local("Courier New"), local("CourierNewPSMT"); size-adjust: 99.98%; ascent-override: 100.52%; descent-override: 29.5%; line-gap-override: 0%; }
 
@@ -23,7 +23,7 @@
 /* ---- the two themes (reference values) ---- */
 :root {
   --bg: #FFF9E6; --card: #FFFDF5; --term: #FFFEFA; --ink: #1A1714; --mut: #45403A; --line: #EDE6CF;
-  --chip: #F9DCE2; --acc: #B5305C; --ok: #1B7448; --bad: #B4321F; --dot: #D8D2C4; --ring: #E2DCCE;
+  --chip: #F9DCE2; --acc: #B5305C; --ok: #1B7448; --bad: #B4321F; --dot: #D8D2C4; --ring: #EFE8D6;
   --blob1: #F9D3DB; --blob2: #FBEAA8; --blob-opacity: .45; --shadow: 0 30px 70px -32px rgba(120, 90, 20, .38);
   /* "only": the browser must not recolour the page (Chrome's auto dark mode for web contents
      repainted the light theme with its own dark colours). */
@@ -31,7 +31,7 @@
 }
 [data-theme="dark"] {
   --bg: #1E1A21; --card: #29242D; --term: #262129; --ink: #F6F0E2; --mut: #B8AFB6; --line: #3E3742;
-  --chip: #3B2E38; --acc: #F4A9BD; --ok: #86D9A8; --bad: #FF9E8C; --dot: #3B343F; --ring: #37303B;
+  --chip: #3B2E38; --acc: #F4A9BD; --ok: #86D9A8; --bad: #FF9E8C; --dot: #3B343F; --ring: #2B2530;
   --blob1: #5B2C44; --blob2: #4B3D1F; --blob-opacity: .6; --shadow: 0 30px 70px -32px rgba(0, 0, 0, .75);
   color-scheme: only dark;
 }
@@ -40,7 +40,7 @@
   --color-bg: var(--bg); --color-card: var(--card); --color-term: var(--term); --color-ink: var(--ink);
   --color-mut: var(--mut); --color-line: var(--line); --color-chip: var(--chip); --color-acc: var(--acc);
   --color-ok: var(--ok); --color-bad: var(--bad);
-  --font-disp: "Bricolage Grotesque", "Bricolage fallback", "Geist", sans-serif;
+  --font-disp: "Manrope", "Manrope fallback", "Geist", sans-serif;
   --font-sans: "Geist", "Geist fallback", "Helvetica Neue", Arial, sans-serif;
   --font-mono: "Geist Mono", "Geist Mono fallback", ui-monospace, Menlo, monospace;
 }
@@ -61,7 +61,7 @@
   mask-image: radial-gradient(ellipse 58% 52% at 50% 40%, transparent 30%, #000 100%);
 }
 .blob { position: absolute; border-radius: 50%; filter: blur(72px); opacity: var(--blob-opacity); will-change: transform; }
-.ring { position: absolute; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--ring); }
+.ring { position: absolute; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--ring); }
 @media (max-width: 700px) { .blob { transform: scale(.6); } }
 
 /* the eye: the pupil looks left and right, the eye blinks */

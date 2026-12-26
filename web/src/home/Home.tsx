@@ -25,8 +25,9 @@ function Hero() {
     <section aria-labelledby="hero-h" className="relative flex max-h-[900px] min-h-[calc(100vh-80px)] flex-col px-[72px] pb-10 phone:max-h-none phone:min-h-[calc(100vh-64px)] phone:px-5 phone:pb-7">
       <Background />
       <div className="relative z-1 flex min-h-0 flex-1 flex-col items-center gap-[22px] pt-[34px] text-center phone:gap-3.5 phone:pt-3.5">
-        <h1 id="hero-h" className="m-0 max-w-[960px] font-disp text-[80px] leading-[1.04] font-semibold tracking-[-.045em] text-balance phone:text-[38px] phone:leading-[1.06]">
-          Stop shipping <span className="text-acc">silent regressions.</span>
+        <h1 id="hero-h" className="m-0 max-w-[960px] font-disp text-[80px] leading-[1.04] font-bold tracking-[-.04em] text-balance phone:text-[38px] phone:leading-[1.06]">
+          <span className="phone:block">Stop shipping</span>{" "}
+          <span className="text-acc phone:block phone:whitespace-nowrap">silent regressions.</span>
         </h1>
         <p className="m-0 max-w-[610px] text-[20px] leading-[1.5] text-balance text-mut phone:max-w-[320px] phone:text-[16px]">
           <span className="phone:hidden">Know when a prompt or model change shifts your chatbot's answers, with the answers that prove it.</span>
