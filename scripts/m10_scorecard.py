@@ -1,50 +1,55 @@
 """
-M10 scorecard: replay 8 scenarios (300 baseline + 100 incident answers each, one seed) plus
-the change-during-learning scenario (with and without version metadata)
-through the production detection, incident and investigation functions, and write
-docs/SCORECARD.md (counts, not percentages).
+Scorecard (phase 28 rewrite): scripted scenarios replayed through the production pipeline
+(shiftlens.engine.pipeline: learning, the frozen anchor and rolling baseline, distance, drift,
+the version check, the day-1 checks, the incident rules) on an in-memory SQLite store whose clock
+follows the answers' timestamps. The SQLite store gives the same results as the server's Postgres
+store (scripts/store_parity.py, CI). Nothing here has its own copy of the detection loop.
 
-  python scripts/m10_scorecard.py               # rules-only notes (no Groq)
-  python scripts/m10_scorecard.py --llm         # notes written by gpt-oss-120b (~4K tokens each)
-  python scripts/m10_scorecard.py --seeds 1,2   # more seeds, if their pools exist
+  python scripts/m10_scorecard.py                     # seeds 1-3, ~1 day and ~7 days of history
+  python scripts/m10_scorecard.py --seeds 1 --history 1
+  python scripts/m10_scorecard.py --llm               # notes written by gpt-oss-120b (~4K tokens each)
 
-Pools: fixtures/m10/seed<N>_<pool>.jsonl (scripts/make_m10_fixtures.py).
-Scoring (rebuild prompt, M10):
+Each run: 300 normal answers (the bot's history), a 60-minute gap, then 100 answers of the
+scenario, one per minute. History "1 day": the 300 normal answers 5 minutes apart (25 hours).
+History "7 days": 34 minutes apart (7.1 days). Readiness and the baseline rules are production's
+defaults (ready after at least 30 answers over 2 clock hours; the anchor is frozen at ready; older
+answers join the baseline 24 hours after they arrive). The state is rebuilt every 100 answers as
+in production; production also rebuilds it every hour of wall-clock time, which a replay does not
+simulate (it does not change which answers are in the baseline).
+
+Scoring:
   prompt change / model swap / topic shift   right if the note names that cause
   control / harmless version bump            right if no incident opens
   silent change / double change / slow drift right if the note says "not sure"
                                               (unknown, ambiguous, or confidence < 0.6);
                                               a confident specific cause counts wrong
-Evidence precision: cited example ids that are answers from the changed stream.
+The note: the same investigation functions as the server (investigation.analyse and the
+rules-only report, or gpt-oss-120b with --llm); its time window is chosen as in "try without code".
 """
 import argparse
 import json
 import sys
 import time
-from collections import deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import numpy as np
-
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-import database      # noqa: E402  (change_point only; no DB access)
+import _engine_path  # noqa: E402,F401
+import database      # noqa: E402  (change_point only; no database access)
 import detector      # noqa: E402
-import legacy_detectors  # noqa: E402  (evaluation-only detectors)
 import embeddings    # noqa: E402
 import incidents     # noqa: E402
 import investigation as inv  # noqa: E402
-import learning      # noqa: E402
-import quality       # noqa: E402
+from shiftlens.engine import pipeline  # noqa: E402
+from shiftlens.engine.sqlite_store import SqliteStore  # noqa: E402
 
 POOLS = ROOT / "fixtures" / "m10"
 OUT = ROOT / "docs" / "SCORECARD.md"
 T0 = datetime(2026, 11, 1, 3, 30, tzinfo=timezone.utc)
-M20, M120 = "openai/gpt-oss-20b", "openai/gpt-oss-120b"
 M14_HEADING = "## Day-1 judging (M14)"
 NOT_SURE = {"silent_change", "double_change", "slow_drift"}
-REASSESS_LEARNING, ASSESS_MAX_ROWS = 10, 300   # as in main.py
+HISTORY = {1: ("about 1 day", 5), 7: ("about 7 days", 34)}    # days -> (label, minutes between normal answers)
 
 SCENARIOS = [  # name, expected cause (None = no incident should open), description
     ("prompt_change", "prompt_change", "upsell prompt v2, prompt_version v1 -> v2"),
@@ -75,13 +80,13 @@ def rows_for(texts_prompts, pv, mv, start, step_min, tag, vec):
     return out
 
 
-def build(scenario, pools, emb):
-    """(baseline rows, incident rows) for one scenario and seed."""
+def build(scenario, pools, emb, step_min=5):
+    """(normal history rows, scenario rows) for one scenario and seed."""
     normal = pools["normal"]
     no_meta = scenario == "silent_change"
     pv0, mv0 = (None, None) if no_meta else ("v1", "gpt-oss-20b")
-    base = rows_for([(r["prompt"], r["response"]) for r in normal[:300]], pv0, mv0, T0, 5, "b", emb["normal"][:300])
-    t1 = T0 + timedelta(minutes=5 * 300 + 60)
+    base = rows_for([(r["prompt"], r["response"]) for r in normal[:300]], pv0, mv0, T0, step_min, "b", emb["normal"][:300])
+    t1 = base[-1]["ts"] + timedelta(minutes=60)
     held = [(r["prompt"], r["response"]) for r in normal[300:400]]
     if scenario == "prompt_change":
         inc = rows_for([(r["prompt"], r["response"]) for r in pools["prompt_v2"]], "v2", "gpt-oss-20b", t1, 1, "i", emb["prompt_v2"])
@@ -110,76 +115,55 @@ def build(scenario, pools, emb):
     return base, inc
 
 
-def relevance(r):
-    """Question/answer cosine, as /ingest stores it in qa_relevance."""
-    return round(float(np.dot(detector.unit(np.array([r["prompt_embedding"]]))[0],
-                              detector.unit(np.array([r["response_embedding"]]))[0])), 4)
+class Bot:
+    """One bot on a fresh in-memory SQLite store, fed through the production pipeline."""
+
+    def __init__(self, start, prompt_vec):
+        self.clock = {"t": start}
+        self.store = SqliteStore(":memory:", clock=lambda: self.clock["t"], log=lambda *a: None)
+        self.id = self.store.create_bot("scorecard")
+        self.prompt_vec = prompt_vec
+        pipeline._cache.clear()
+
+    def feed(self, r):
+        self.clock["t"] = r["ts"]
+        meta = pipeline.make_meta(self.id, r["request_id"], r["prompt_version"], r["model_version"], r["status"])
+        meta["timestamp"] = r["ts"]
+        vectors = (self.prompt_vec[r["prompt"]], r["response_embedding"])
+        pipeline.prepare(r["prompt"], r["response"], meta, lambda texts: list(vectors))
+        with self.store.transaction():
+            out = pipeline.process_answer(self.store, self.id, r["prompt"], r["response"], meta, vectors,
+                                          log=lambda *a: None, now=r["ts"])
+        r["is_anomaly"], r["qf"] = int(out["is_anomaly"]), meta["quality_flags"]
+        return out
+
+    def close(self):
+        self.store.close()
+        pipeline._cache.clear()
 
 
-def replay(base, inc, chat, day1=False):
-    """Production signals over the incident stream; investigation at the end.
-    day1: also the M14 day-1 quality checks, as in /ingest (rows need prompt_embedding)."""
-    bv = np.array([r["response_embedding"] for r in base], dtype=np.float32)
-    a = learning.assess(bv, [r["ts"] for r in base])
-    bu = detector.unit(bv)
-    thr = a["threshold"]
-    stats = detector.baseline_stats(bv, [r["response"] for r in base])
-    dc, rc = detector.DistanceCUSUM(stats["dist_mean"], stats["dist_sd"]), detector.RateCUSUM(stats["refusal_rate"])
-    loo = detector.loo_knn_distances(bu)
-    forest = legacy_detectors.if5_fit([legacy_detectors.features(stats, d, r["response"]) for d, r in zip(loo, base)])
-    known = {f: {r[f] for r in base if r[f]} for f in ("prompt_version", "model_version")}
-    window, incident, open_at, trigger, ifl, flags = deque(), None, None, None, 0, 0
-    qflagged, open_reasons = 0, None
+def replay(base, inc, prompt_vec, chat):
+    bot = Bot(base[0]["ts"], prompt_vec)
+    history_incidents = [i + 1 for i, r in enumerate(base) if "open" in bot.feed(r)["incident_msgs"]]
+    lr = bot.store.get_learning(bot.id)
+    ready_at = next((k + 1 for k, r in enumerate(base) if lr["ready_at"] and r["ts"] >= lr["ready_at"]), None)
+    baseline_size = len((pipeline._cache.get(bot.id) or {}).get("rows") or [])    # when the scenario starts
+    open_at = trigger = open_reasons = None
+    flags = 0
     for i, r in enumerate(inc):
-        d = detector.knn_distance(bu, r["response_embedding"])
-        r["is_anomaly"] = int(d > thr)
-        r["similarity"] = 1 - d
-        flags += r["is_anomaly"]
-        nonans = detector.is_refusal_or_empty(r["response"])
-        ifl += legacy_detectors.if5_flag(forest, legacy_detectors.features(stats, d, r["response"]))
-        alarms = set()
-        if dc.update(d)[0]:
-            alarms.add("drift")
-        if rc.update(nonans):
-            alarms.add("refusal_drift")
-        vt = None
-        for f in ("prompt_version", "model_version"):
-            v = r[f]
-            if v and v not in known[f]:
-                group = [x for x in inc[:i + 1] if x[f] == v]
-                if len(group) in (10, 30):
-                    sig = inv.check_version_group(base, group, f, v)
-                    if sig:
-                        vt = {"type": "version_regression", "field": f, "value": v,
-                              "first_seen": group[0]["ts"], "signals": sig}
-                        alarms.add("version_regression")
-                        break
-        qf = []
-        if day1:
-            qf = quality.check(r["prompt"], r["response"], relevance(r), r["status"])
-            qflagged += bool(qf)
-        r["qf"] = qf
-        window.append((r["ts"], r["is_anomaly"], nonans, qf))
-        while window and r["ts"] - window[0][0] > timedelta(minutes=incidents.WINDOW_MINUTES):
-            window.popleft()
-        counts = {"answers": len(window), "flagged": sum(w[1] for w in window),
-                  "nonanswers": sum(w[2] for w in window), "hard_failures": 0, "usual_flag_rate": 0.02,
-                  "quality_flags": [w[3] for w in window]}
-        sev, reasons = incidents.severity_for(counts, alarms)
-        signal = r["is_anomaly"] or alarms or nonans or bool(qf)
-        incident, actions = incidents.step(incident, {"severity": sev, "reasons": reasons}, r["ts"]) if signal else (incident, [])
-        if "open" in actions and open_at is None:
-            open_at, trigger, open_reasons = i, vt, list(reasons)
-    result = {"opened": open_at is not None, "detect_at": None if open_at is None else open_at + 1,
-              "flags": flags, "if5_flags": ifl, "threshold": thr, "state": a["state"],
-              "quality_flagged": qflagged, "open_reasons": open_reasons}
-    if open_at is None:
-        return result
-    return note(result, base, inc, open_at, trigger, chat)
+        out = bot.feed(r)
+        flags += out["is_anomaly"]
+        if open_at is None and "open" in out["incident_msgs"]:
+            open_at, trigger, open_reasons = i, out["version_trigger"], list(out["incident"]["reasons"])
+    result = {"opened": open_at is not None, "detect_at": None if open_at is None else open_at + 1, "flags": flags,
+              "threshold": lr["threshold"], "ready_at": ready_at, "baseline_size": baseline_size,
+              "open_reasons": open_reasons, "history_incidents": history_incidents}
+    bot.close()
+    return result if open_at is None else note(result, base, inc, open_at, trigger, chat)
 
 
 def note(result, base, inc, open_at, trigger, chat):
-    """The investigation note for an incident that opened at inc[open_at] (both modes)."""
+    """The investigation note for an incident that opened at inc[open_at]."""
     allrows = base + inc
     if trigger:
         start = trigger["first_seen"]
@@ -204,87 +188,38 @@ def note(result, base, inc, open_at, trigger, chat):
     return result
 
 
-def replay_pipeline(base, inc, prompt_vec, chat):
-    """The same rows through the production pipeline (shiftlens.engine.pipeline) on an in-memory
-    SQLite store whose clock follows the rows' timestamps: learning, the frozen anchor, the rolling
-    baseline, drift, the version check, the day-1 checks and the incident rules as /ingest runs
-    them. Readiness uses production's default (LEARNING_MIN_HOURS, 2 clock hours)."""
-    from shiftlens.engine import pipeline
-    from shiftlens.engine.sqlite_store import SqliteStore
-    clock = {"t": base[0]["ts"]}
-    store = SqliteStore(":memory:", clock=lambda: clock["t"], log=lambda *a: None)
-    bot = store.create_bot("scorecard")
-    pipeline._cache.clear()
-
-    def feed(r):
-        clock["t"] = r["ts"]
-        meta = pipeline.make_meta(bot, r["request_id"], r["prompt_version"], r["model_version"], r["status"])
-        meta["timestamp"] = r["ts"]
-        pipeline.prepare(r["prompt"], r["response"], meta, lambda texts: [prompt_vec[r["prompt"]], r["response_embedding"]])
-        vectors = (prompt_vec[r["prompt"]], r["response_embedding"])
-        with store.transaction():
-            out = pipeline.process_answer(store, bot, r["prompt"], r["response"], meta, vectors,
-                                          log=lambda *a: None, now=r["ts"])
-        r["is_anomaly"], r["qf"] = int(out["is_anomaly"]), meta["quality_flags"]
-        return out
-    base_opened = []
-    for i, r in enumerate(base):
-        out = feed(r)
-        if "open" in out["incident_msgs"]:
-            base_opened.append(i + 1)
-    ready_at = store.get_learning(bot)["ready_at"]
-    open_at = trigger = open_reasons = None
-    flags = 0
-    for i, r in enumerate(inc):
-        out = feed(r)
-        flags += out["is_anomaly"]
-        if open_at is None and "open" in out["incident_msgs"]:
-            open_at, trigger, open_reasons = i, out["version_trigger"], list(out["incident"]["reasons"])
-    lr = store.get_learning(bot)
-    store.close()
-    pipeline._cache.clear()
-    result = {"opened": open_at is not None, "detect_at": None if open_at is None else open_at + 1, "flags": flags,
-              "threshold": lr["threshold"], "state": lr["state"], "open_reasons": open_reasons,
-              "ready_at_answer": next((k + 1 for k, r in enumerate(base) if ready_at and r["ts"] >= ready_at), None),
-              "baseline_incidents": base_opened}
-    if open_at is None:
-        return result
-    return note(result, base, inc, open_at, trigger, chat)
-
-
-def learning_change(pools, emb, meta, chat, change_at=20, step_min=5):
-    """The prompt changes while the bot is still learning (M6 known limitation).
-    Simulates /ingest during learning: the state is rebuilt every REASSESS_LEARNING
-    answers from the accepted (not flagged) answers; provisional flags are dashboard
-    only. When it turns ready, the accepted answers become the frozen anchor and the
-    rest of the stream goes through replay() like any ready bot."""
+def learning_change(pools, emb, prompt_vec, meta, chat, change_at=20, step_min=5):
+    """The prompt changes while the bot is still learning: 20 normal answers, then 100 on prompt v2,
+    5 minutes apart, through the production pipeline."""
     pv1, pv2, mv = ("v1", "v2", "gpt-oss-20b") if meta else (None, None, None)
     normal, v2 = pools["normal"], pools["prompt_v2"]
     stream = rows_for([(r["prompt"], r["response"]) for r in normal[:change_at]], pv1, mv, T0, step_min, "n",
                       emb["normal"][:change_at])
     stream += rows_for([(r["prompt"], r["response"]) for r in v2], pv2, mv,
                        T0 + timedelta(minutes=step_min * change_at), step_min, "i", emb["prompt_v2"])
-    accepted, a, bu, prov_flags = [], None, None, 0
-    changed = len(v2)
+    bot = Bot(T0, prompt_vec)
+    ready_at = opened_at = trigger = None
+    prov_flags = 0
     for i, r in enumerate(stream):
-        if i % REASSESS_LEARNING == 0:
-            use = accepted[-learning.ROLLING_ROWS:][-ASSESS_MAX_ROWS:]
-            vec = np.array([x["response_embedding"] for x in use], dtype=np.float32)
-            a = learning.assess(vec, [x["ts"] for x in use]) if use else {"state": "learning"}
-            if a["state"] == "ready":
-                r0 = replay(use, stream[i:], chat)
-                return {"meta": meta, "change_at": change_at, "ready_at": i, "anchor": len(use),
-                        "anchor_changed": sum(x["id"].startswith("i") for x in use),
-                        "prov_flags": prov_flags, "changed": changed, "after_ready": len(stream) - i, **r0}
-            bu = detector.unit(vec) if use else None
-        flagged = a["state"] == "provisional" and detector.knn_distance(bu, r["response_embedding"]) > a["threshold"]
-        prov_flags += bool(flagged and r["id"].startswith("i"))
-        if not flagged:
-            accepted.append(r)
-    use = accepted[-learning.ROLLING_ROWS:][-ASSESS_MAX_ROWS:]   # never ready: what it was learning from at the end
-    return {"meta": meta, "change_at": change_at, "ready_at": None, "anchor": len(use),
-            "anchor_changed": sum(x["id"].startswith("i") for x in use), "stream": len(stream),
-            "width": a.get("width"), "prov_flags": prov_flags, "changed": changed, "after_ready": 0, "opened": False, "detect_at": None}
+        out = bot.feed(r)
+        if out["level"] == "provisional" and out["is_anomaly"] and r["id"].startswith("i"):
+            prov_flags += 1
+        if ready_at is None and out["level"] == "ready":
+            ready_at = i + 1
+        if opened_at is None and "open" in out["incident_msgs"]:
+            opened_at, trigger = i, out["version_trigger"]
+    lr = bot.store.get_learning(bot.id)
+    anchor = lr["anchor_ids"] or []
+    by_id = dict(bot.store.conn.execute("SELECT id, request_id FROM outputs"))
+    bot.close()
+    result = {"meta": meta, "ready_at": ready_at, "anchor": len(anchor),
+              "anchor_changed": sum(by_id.get(a, "").startswith("i") for a in anchor), "prov_flags": prov_flags,
+              "changed": len(v2), "stream": len(stream), "opened": opened_at is not None,
+              "detect_at": None if opened_at is None else opened_at + 1}
+    if opened_at is None:
+        return result
+    return note(result, stream[:change_at], stream[change_at:], opened_at - change_at, trigger, chat) \
+        if opened_at >= change_at else result
 
 
 def correct(scenario, expected, r):
@@ -300,9 +235,8 @@ def correct(scenario, expected, r):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--llm", action="store_true")
-    ap.add_argument("--seeds", default="1")   # one seed generated (decided 2026-11-11)
-    ap.add_argument("--pipeline", action="store_true",
-                    help="replay through the production pipeline too and print both side by side (docs not written)")
+    ap.add_argument("--seeds", default="1,2,3")
+    ap.add_argument("--history", default="1,7", help="days of history before the scenario: 1 and/or 7")
     a = ap.parse_args()
     chat = None
     if a.llm:
@@ -312,114 +246,122 @@ def main():
         load_dotenv(ROOT / ".env")
         chat = inv.groq_chat
     seeds = [int(s) for s in a.seeds.split(",")]
-    results = {s: {} for s in seeds}
+    histories = [int(h) for h in a.history.split(",")]
+    results = {h: {} for h in histories}
+    learning_runs = {}
     for seed in seeds:
         pools = load(seed)
         need = {"normal": 400, "prompt_v2": 100, "degraded": 100, "topic": 100, "model_swap": 100, "double": 100}
         missing = [p for p, n in need.items() if len(pools.get(p, [])) < n]
         if missing:
             print(f"seed {seed}: pools not complete yet ({', '.join(missing)}); skipped")
-            results.pop(seed)
             continue
         emb = {p: embeddings.embed([r["response"] for r in rows]) for p, rows in pools.items()}
-        if a.pipeline:
-            prompts = sorted({r["prompt"] for rows in pools.values() for r in rows})
-            prompt_vec = dict(zip(prompts, embeddings.embed(prompts)))
-            print(f"seed {seed}: scenario | old loop: opened, at, cause, right | pipeline: opened, at, cause, right, "
-                  f"ready at, threshold, incidents during the 300 normal answers")
-            right = {"loop": 0, "pipeline": 0}
+        prompts = sorted({r["prompt"] for rows in pools.values() for r in rows})
+        prompt_vec = dict(zip(prompts, embeddings.embed(prompts)))
+        for h in histories:
+            results[h][seed] = {}
             for name, expected, _ in SCENARIOS:
-                base, inc = build(name, pools, emb)
-                old = replay(base, inc, chat)
-                old["correct"] = correct(name, expected, old)
-                base, inc = build(name, pools, emb)
-                new = replay_pipeline(base, inc, prompt_vec, chat)
-                new["correct"] = correct(name, expected, new)
-                right["loop"] += old["correct"]; right["pipeline"] += new["correct"]
-                print(f"  {name:14s} | {old['opened']!s:5} {str(old['detect_at']):>4} {str(old.get('cause')):14} {old['correct']!s:5}"
-                      f" | {new['opened']!s:5} {str(new['detect_at']):>4} {str(new.get('cause')):14} {new['correct']!s:5}"
-                      f" ready@{new['ready_at_answer']} thr {new['threshold']} base-incidents {new['baseline_incidents']}"
-                      f"{'' if not new.get('open_reasons') else ' reasons ' + '; '.join(new['open_reasons'])}", flush=True)
-            print(f"  causes right: old loop {right['loop']} of {len(SCENARIOS)}, pipeline {right['pipeline']} of {len(SCENARIOS)}")
-            continue
-        for name, expected, _ in SCENARIOS:
-            base, inc = build(name, pools, emb)
-            r = replay(base, inc, chat)
-            r["correct"] = correct(name, expected, r)
-            results[seed][name] = r
-            print(f"seed {seed} {name:14s} opened={r['opened']} at={r['detect_at']} cause={r.get('cause')} "
-                  f"conf={r.get('confidence')} correct={r['correct']}", flush=True)
-        results[seed]["_learning"] = [learning_change(pools, emb, meta, chat) for meta in (True, False)]
-        for r in results[seed]["_learning"]:
+                base, inc = build(name, pools, emb, HISTORY[h][1])
+                r = replay(base, inc, prompt_vec, chat)
+                r["correct"] = correct(name, expected, r)
+                results[h][seed][name] = r
+                print(f"history {h}d seed {seed} {name:14s} opened={r['opened']} at={r['detect_at']} cause={r.get('cause')} "
+                      f"correct={r['correct']} ready@{r['ready_at']} baseline {r['baseline_size']} thr {r['threshold']}", flush=True)
+        learning_runs[seed] = [learning_change(pools, emb, prompt_vec, meta, chat) for meta in (True, False)]
+        for r in learning_runs[seed]:
             print(f"seed {seed} change during learning meta={r['meta']}: ready at answer {r['ready_at']}, "
-                  f"anchor {r['anchor_changed']}/{r['anchor']} post-change, opened={r['opened']} "
+                  f"anchor {r['anchor_changed']}/{r['anchor']} from the changed answers, opened={r['opened']} "
                   f"at={r['detect_at']} cause={r.get('cause')}", flush=True)
-    if a.pipeline:
-        return 0
-    if not results:
+    if not learning_runs:
         return 1
-    write(results, a.llm)
+    write(results, learning_runs, a.llm)
     return 0
 
 
-def write(results, llm):
-    seeds = sorted(results)
+def table(res, seeds):
+    n = len(seeds)
+    lines = ["| scenario | what changed | incident opened | cause right | answers until detected (per seed) | "
+             "cited examples from the changed answers | notes said |", "|---|---|---|---|---|---|---|"]
+    tot_ok = tot = 0
+    for name, expected, desc in SCENARIOS:
+        rs = [res[s][name] for s in seeds]
+        opened = sum(r["opened"] for r in rs)
+        ok = sum(r["correct"] for r in rs)
+        tot_ok, tot = tot_ok + ok, tot + n
+        det = ", ".join(str(r["detect_at"]) if r["opened"] else "not found" for r in rs)
+        ex_ok = sum(r.get("examples_ok", 0) for r in rs)
+        ex_n = sum(len(r.get("examples", [])) for r in rs)
+        said = ", ".join(f"{r['cause']} {r['confidence']:.2f} ({'LLM' if r['written_by'] != 'rules' else 'rules'})"
+                         for r in rs if r["opened"]) or "-"
+        exp = "no incident" if expected is None else ("not sure" if name in NOT_SURE else expected)
+        lines.append(f"| {name.replace('_', ' ')} | {desc} | {opened}/{n} | {ok}/{n} (want: {exp}) | {det} | "
+                     f"{ex_ok}/{ex_n} | {said} |")
+    false_inc = sum(res[s][x]["opened"] for s in seeds for x in ("control", "harmless_bump"))
+    hist_inc = sum(len(res[s][x]["history_incidents"]) for s in seeds for x, _, _ in SCENARIOS)
+    base = [res[s][SCENARIOS[0][0]] for s in seeds]
+    lines += ["", f"**Cause right: {tot_ok} of {tot}.** False incidents on control + harmless bump: "
+              f"**{false_inc} of {2 * n}**. Incidents during the 300 normal answers (all scenarios): **{hist_inc}**.", "",
+              "Baseline when the scenario starts (per seed): ready at answer "
+              + ", ".join(str(r["ready_at"]) for r in base) + "; baseline answers "
+              + ", ".join(str(r["baseline_size"]) for r in base) + "; threshold "
+              + ", ".join(f"{r['threshold']:.4f}" for r in base) + "."]
+    return lines
+
+
+def write(results, learning_runs, llm):
+    seeds = sorted(learning_runs)
     n = len(seeds)
     lines = ["# Scorecard", "",
              f"Generated by `python scripts/m10_scorecard.py{' --llm' if llm else ''}` on "
              f"{datetime.now(timezone.utc):%Y-%m-%d} from `fixtures/m10/` (seed{'s' if n > 1 else ''} {', '.join(map(str, seeds))}). "
-             "Counts, not percentages. Each run: 300 baseline answers (5 min apart, so the bot is ready), then "
-             "100 answers of the scenario, one per minute, through the production detection, incident and "
-             "investigation code. Notes written by " + ("gpt-oss-120b (rules-only when it was unavailable)." if llm
-                                                         else "the rules-only report (no LLM)."), "",
-             f"**{n} seed{'s' if n > 1 else ''}** (decided 2026-11-11: the fixtures were generated in one day on "
-             "Groq's free tier). Every cell is one run per seed, so read the counts as single examples, "
-             "not rates.", "",
-             "| scenario | what changed | incident opened | cause right | answers until detected (per seed) | "
-             "cited examples from the changed answers | notes said |",
-             "|---|---|---|---|---|---|---|"]
-    tot_ok = tot = 0
-    for name, expected, desc in SCENARIOS:
-        rs = [results[s][name] for s in seeds]
-        opened = sum(r["opened"] for r in rs)
-        ok = sum(r["correct"] for r in rs)
-        tot_ok, tot = tot_ok + ok, tot + n
-        det = ", ".join(str(r["detect_at"]) if r["opened"] else "-" for r in rs)
-        ex_ok = sum(r.get("examples_ok", 0) for r in rs)
-        ex_n = sum(len(r.get("examples", [])) for r in rs)
-        said = ", ".join(f"{r['cause']} {r['confidence']:.2f} ({'LLM' if r['written_by'] != 'rules' else 'rules: ' + str(r['fallback'])})"
-                        for r in rs if r["opened"]) or "-"
-        exp = "no incident" if expected is None else ("not sure" if name in NOT_SURE else expected)
-        lines.append(f"| {name.replace('_', ' ')} | {desc} | {opened}/{n} | {ok}/{n} (want: {exp}) | {det} | "
-                     f"{ex_ok}/{ex_n} | {said} |")
-    false_inc = sum(results[s][x]["opened"] for s in seeds for x in ("control", "harmless_bump"))
-    lines += ["", f"**Cause right: {tot_ok} of {tot}.** False incidents on control + harmless bump: "
-              f"**{false_inc} of {2 * n}**.", "",
-              "## Isolation Forest candidate (5 features)", "",
-              "Answers it flagged in each scenario's 100-answer stream (summed over seeds), next to the kNN flags:", "",
-              "| scenario | IF5 flags | kNN flags |", "|---|---|---|"]
-    for name, _, _ in SCENARIOS:
-        lines.append(f"| {name.replace('_', ' ')} | {sum(results[s][name]['if5_flags'] for s in seeds)} | "
-                     f"{sum(results[s][name]['flags'] for s in seeds)} |")
+             "Counts, not percentages.", "",
+             "**Every answer goes through the same pipeline the server runs** (`shiftlens.engine.pipeline`: "
+             "learning, the frozen anchor and rolling baseline, distance, drift, the version check, the day-1 "
+             "checks, the incident rules), on a SQLite store with a simulated clock. The SQLite store gives the "
+             "same results as the server's Postgres store on the same answers (`scripts/store_parity.py`, checked "
+             "in CI). Readiness and the baseline rules are production's defaults: the bot becomes ready after at "
+             "least 30 answers over 2 clock hours, the answers it has then become its frozen anchor, and newer "
+             "answers join the baseline once they are 24 hours old. So **how much history the bot has changes "
+             "the result**; both cases are below.", "",
+             "Each run: 300 normal answers (the bot's history), then 100 answers of the scenario, one per "
+             "minute. One run per seed, so read the counts as single examples, not rates. Notes written by "
+             + ("gpt-oss-120b (rules-only when it was unavailable)." if llm else "the rules-only report (no LLM)")
+             + " with the server's investigation functions; the note's time window is chosen as in \"try without "
+             "code\". The server also rebuilds a bot's state every hour of wall-clock time; a replay does not "
+             "simulate that (it does not change which answers are in the baseline)."]
+    for h in sorted(results):
+        label, step = HISTORY[h]
+        lines += ["", f"## {label[0].upper() + label[1:]} of history", "",
+                  f"The 300 normal answers arrive {step} minutes apart ({300 * step / 60 / 24:.1f} days)."]
+        lines += [""] + table(results[h], seeds)
     lines += ["", "## Change during learning", "",
               "The upsell prompt v2 replaces v1 after 20 normal answers, while the bot is still learning "
-              "(one answer every 5 min). Not part of the cause count above: this is the known limitation in "
+              "(one answer every 5 min). Not part of the cause counts above: this is the known limitation in "
               "`docs/M6_learning.md`.", "",
-              "| seed | version metadata | ready at answer | anchor answers after the change | provisional "
-              "(dashboard-only) flags on changed answers | incident after ready | answers after ready until "
-              "detected | note said |", "|---|---|---|---|---|---|---|---|"]
+              "| seed | version metadata | ready at answer | anchor answers from the changed prompt | provisional "
+              "(dashboard-only) flags on changed answers | incident | at answer | note said |",
+              "|---|---|---|---|---|---|---|---|"]
     for s in seeds:
-        for r in results[s]["_learning"]:
+        for r in learning_runs[s]:
             lines.append(f"| {s} | {'yes (v1 -> v2)' if r['meta'] else 'none'} | "
-                         f"{r['ready_at'] if r['ready_at'] is not None else 'not within %d answers (interval %.3f wide, needs < %.2f)' % (r['stream'], r['width'], learning.MAX_WIDTH)} | "
-                         f"{r['anchor_changed']} of {r['anchor']}{'' if r['ready_at'] is not None else ' (learning baseline at the end)'} | "
-                         f"{r['prov_flags']} of {r['changed']} | "
+                         f"{r['ready_at'] if r['ready_at'] is not None else 'not within %d answers' % r['stream']} | "
+                         f"{r['anchor_changed']} of {r['anchor']} | {r['prov_flags']} of {r['changed']} | "
                          f"{'yes' if r['opened'] else 'no'} | {r['detect_at'] or '-'} | "
                          f"{(r.get('cause') or '-')}{(' %.2f' % r['confidence']) if r.get('confidence') is not None else ''} |")
-    lines += ["", "Per-answer false positives on ordinary Volt answers, before and after M6/M7: "
-              "`docs/detection_scorecard.md`.", ""]
+    lines += ["", "## Earlier numbers (withdrawn)", "",
+              "Until 27 Dec 2026 this page showed numbers from a replay loop of its own that learned from all 300 "
+              "normal answers at once, as if the bot had several days of history (cause right 7 of 8; a prompt "
+              "change without a version label found after 24 answers; slow drift after 15; topic shift after 4). "
+              "Run through the production pipeline, a bot with about a day of history did not find the unlabelled "
+              "change at all, so those numbers were withdrawn. The tables above replace them.", "",
+              "Per-answer false positives on ordinary Volt answers, before and after M6/M7: "
+              "`docs/detection_scorecard.md` (measured with the M7 evaluation loop, not the pipeline).", ""]
     old = OUT.read_text(encoding="utf-8") if OUT.exists() else ""
     tail = old[old.index(M14_HEADING):] if M14_HEADING in old else ""   # written by scripts/m14_scorecard.py
+    if tail and "not yet re-run through the pipeline" not in tail:
+        tail = tail.replace(M14_HEADING, M14_HEADING + "\n\n_Measured with `scripts/m14_scorecard.py`, which has its own "
+                            "replay loop; not yet re-run through the pipeline._", 1)
     OUT.write_text("\n".join(lines) + "\n" + ("\n" + tail if tail else ""), encoding="utf-8")
     print(f"wrote {OUT}")
 
