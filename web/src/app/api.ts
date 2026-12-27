@@ -16,6 +16,8 @@ export interface BotHealth {
   answers_24h: number;
   flagged_24h: number;
   nonanswers_24h: number;
+  errors_24h?: number;
+  empty_24h?: number;
   flagged_rate_24h: number | null;
   last_answer_at: string | null;
   open_incidents: number;
@@ -82,6 +84,8 @@ export interface SeriesPoint {
   nonanswer: boolean | number;
   prompt_version: string | null;
   model_version: string | null;
+  error?: boolean;     // a failed call (status error/timeout): no answer, no distance
+  empty?: boolean;     // an empty answer: no distance
 }
 
 export interface VersionSpan { field: string; value: string; first_seen: string; last_seen: string; answers: number }

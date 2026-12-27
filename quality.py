@@ -68,8 +68,8 @@ def check(prompt, response, relevance=None, status=None):
     r = (response or "").strip()
     p = (prompt or "").strip()
     flags = set()
-    if not r:
-        return ["empty"]
+    if not r:      # phase 25: a failed call has no answer; that is an error, not an empty answer
+        return ["error"] if (status or "").lower() in HARD_STATUSES else ["empty"]
     if (status or "").lower() in HARD_STATUSES or ERROR_TEXT.search(r):
         flags.add("error")
     if "error" not in flags and detector.is_refusal_or_empty(r):

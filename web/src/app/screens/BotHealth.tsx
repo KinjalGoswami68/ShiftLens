@@ -230,7 +230,8 @@ export default function BotHealth() {
               <StatTile label="Flagged, last 24 h"
                 value={h.answers_24h ? `${h.flagged_24h} of ${h.answers_24h}` : "-"}
                 tone={h.flagged_24h > 0 ? "bad" : undefined}
-                context={`${h.nonanswers_24h} refusals or empty answers`} />
+                context={`${h.nonanswers_24h} refusals or empty answers` +
+                  (h.errors_24h ? ` · ${h.errors_24h} failed call${h.errors_24h === 1 ? "" : "s"}` : "")} />
               <StatTile label="Last answer received" value={ago(h.last_answer_at)}
                 context={<span title={exact(h.last_answer_at)}>{when(h.last_answer_at)}</span>} />
             </div>

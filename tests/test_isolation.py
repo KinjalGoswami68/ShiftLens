@@ -123,7 +123,7 @@ class Base(unittest.TestCase):
             lim.hits.clear()
         with self.db.connection() as c:
             cur = c.cursor()
-            self.keys, self.bots, self.inc, self.inv = {}, {}, {}, {}
+            self.keys, self.bots, self.inc, self.inv, self.runs = {}, {}, {}, {}, {}
             for name, owner in (("A", UA), ("B", UB), ("C", None), ("Volt", UA)):
                 r = self.db.register_company(c, f"Bot {name}")
                 self.keys[name], self.bots[name] = r["api_key"], r["company_id"]
@@ -133,6 +133,10 @@ class Base(unittest.TestCase):
                 for k in range(3):
                     cur.execute("""INSERT INTO outputs (company_id, prompt, response, request_id)
                                    VALUES (%s, %s, %s, %s)""", (cid, f"q {text}", f"a {text} {k}", f"{name}-{k}"))
+                cur.execute("""INSERT INTO agent_runs (company_id, request_id, steps_count, steps)
+                               VALUES (%s, %s, 1, %s) RETURNING id""",
+                            (cid, f"run-{name}", json.dumps([[f"tool {text}", True, 5, "exact", None]])))
+                self.runs[name] = cur.fetchone()[0]
                 cur.execute("""INSERT INTO incidents (company_id, status, severity, opened_at, last_signal_at, reasons)
                                VALUES (%s, 'open', 2, now() - interval '1 hour', now(), %s) RETURNING id""",
                             (cid, json.dumps([f"reason {text}"])))
@@ -200,6 +204,8 @@ class AccountRoutes(Base):
             ("POST", f"/me/bots/{b}/slack", {"webhook": None}),
             ("POST", f"/me/bots/{b}/alerts", {"destination": None}),
             ("POST", f"/me/bots/{b}/alerts/test", None),
+            ("GET", f"/me/bots/{b}/runs", None),
+            ("GET", f"/me/bots/{b}/runs/{self.runs['B']}", None),
             ("POST", f"/me/bots/{b}/key/rotate", None),
             ("POST", f"/me/bots/{b}/key/revoke", None),
             ("DELETE", f"/me/bots/{b}", None),
@@ -336,6 +342,16 @@ class KeyRoutes(Base):
         self.check("bot key", "POST", "/bot/alerts/test", "bot key of A (A has no destination)", k, {409})
         self.check("bot key", "POST", "/bot/alerts", "bot key of A, webhook to a private address", k, {400},
                    {"destination": "webhook", "url": "https://10.0.0.1/hook"})
+        self.check("bot key", "GET", f"/runs/{self.runs['B']}", "bot key of A (B's run id)", k, {404})
+        self.check("bot key", "GET", "/runs", "bot key of A (own runs only)", k, {200})
+        r = self.check("bot key", "POST", "/runs", "bot key of A (stores to A only)", k, {200},
+                       {"question": "where is order 5?", "answer": "It ships today.", "request_id": "A-run-new",
+                        "steps": [{"tool": "search_orders", "ok": True, "ms": 40}], "model_calls": 2})
+        with self.db.connection() as c:
+            cur = c.cursor()
+            cur.execute("SELECT company_id, output_id IS NOT NULL FROM agent_runs WHERE request_id = 'A-run-new'")
+            self.assertEqual(cur.fetchall(), [(self.bots["A"], True)])
+        self.check("bot key", "GET", f"/runs/{r.json()['run']['id']}", "bot key of A (its new run)", k, {200})
         self.check("bot key", "POST", "/ingest", "bot key of A (stores to A only)", k, {200},
                    {"prompt": "hello", "response": "hi", "request_id": "A-new"})
         self.check("bot key", "DELETE", "/company", "bot key of A (deletes A only)", k, {200})
@@ -386,10 +402,42 @@ class DemoAndAdmin(Base):
             self.check("admin", method, path, "wrong admin token", {"X-Admin-Token": "wrong"}, {401})
 
 
+class FailedCallsInDatabase(Base):
+    """Phase 25 on a real Postgres: a failed call and an empty answer sent through /ingest are
+    stored and counted, but never enter the baseline and are never queued for embedding."""
+
+    def test_failed_calls_stay_out_of_the_baseline(self):
+        k, a = {"X-API-Key": self.keys["A"]}, self.bots["A"]
+        with self.db.connection() as c:
+            before = {r[0] for r in self.db.accepted_rows(c, a)}
+        for body in ({"prompt": "where is order 7?", "response": "", "status": "error", "request_id": "A-err"},
+                     {"prompt": "where is order 8?", "response": "", "request_id": "A-empty"},
+                     {"prompt": "where is order 9?", "response": "It ships today.", "request_id": "A-ok"}):
+            self.check("failed calls", "POST", "/ingest", f"bot key of A ({body['request_id']})", k, {200}, body)
+        with self.db.connection() as c:
+            cur = c.cursor()
+            cur.execute("""SELECT request_id, id, response_embedding IS NULL, quality_flags, is_nonanswer FROM outputs
+                           WHERE company_id = %s AND request_id IN ('A-err', 'A-empty', 'A-ok')""", (a,))
+            rows = {r[0]: r[1:] for r in cur.fetchall()}
+            after = {r[0] for r in self.db.accepted_rows(c, a)}
+            to_embed = {r[0] for r in self.db.get_rows_missing_embeddings(c, company_id=a)}
+            counts = self.db.bot_counts(c, a)
+        self.assertEqual(set(rows), {"A-err", "A-empty", "A-ok"})
+        self.assertEqual(rows["A-err"][1:], (True, ["error"], True))
+        self.assertEqual(rows["A-empty"][1:], (True, ["empty"], True))
+        new = after - before
+        ok = rows["A-err"][0] not in after and rows["A-empty"][0] not in after and rows["A-ok"][0] in new
+        RESULTS.append(("failed calls", "baseline rows after an errored call, an empty answer and a normal one",
+                        "database", "normal one only", ", ".join(sorted(k for k, v in rows.items() if v[0] in after)), ok))
+        self.assertTrue(ok)
+        self.assertFalse({rows["A-err"][0], rows["A-empty"][0]} & to_embed)   # never queued for embedding
+        self.assertGreaterEqual(counts["errors_24h"], 1); self.assertGreaterEqual(counts["empty_24h"], 1)
+
+
 class DatabaseLock(Base):
     """The second lock: the app role with row-level rules, queried directly."""
 
-    TABLES = ("outputs", "alerts", "incidents", "investigations", "bot_settings", "digests", "baseline_reviews",
+    TABLES = ("outputs", "alerts", "incidents", "investigations", "bot_settings", "digests", "baseline_reviews", "agent_runs",
               "munito_topics", "weekly_reports")
 
     def record(self, what, who, expected, got, ok):

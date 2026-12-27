@@ -561,6 +561,46 @@ MIGRATIONS = [
         "ALTER TABLE bot_settings ADD COLUMN IF NOT EXISTS alert_webhook TEXT",
         "ALTER TABLE bot_settings ADD COLUMN IF NOT EXISTS alert_webhook_secret TEXT",
     ]),
+    (12, "phase 25: agent runs (one row per run, its steps as compact JSON), same row rules as phase 18", [
+        """CREATE TABLE IF NOT EXISTS agent_runs (
+               id             BIGSERIAL   PRIMARY KEY,
+               company_id     INTEGER     NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+               output_id      INTEGER     REFERENCES outputs(id) ON DELETE SET NULL,  -- the run's final answer
+               request_id     TEXT        NOT NULL,
+               created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+               status         TEXT        NOT NULL DEFAULT 'ok',
+               prompt_version TEXT,
+               model_version  TEXT,
+               tools_version  TEXT,
+               model_calls    SMALLINT    NOT NULL DEFAULT 0,
+               steps_count    SMALLINT    NOT NULL DEFAULT 0,
+               failed_steps   SMALLINT    NOT NULL DEFAULT 0,
+               max_repeat     SMALLINT    NOT NULL DEFAULT 0,      -- most calls of one tool with the same arguments
+               duration_ms    INTEGER,
+               steps          JSONB       NOT NULL DEFAULT '[]',   -- [[tool, ok, ms, source, args_hash], ...]
+               UNIQUE (company_id, request_id)
+           )""",
+        "CREATE INDEX IF NOT EXISTS agent_runs_company_time_idx ON agent_runs (company_id, created_at DESC)",
+        "ALTER TABLE agent_runs ENABLE ROW LEVEL SECURITY",
+        """DO $mig$
+           DECLARE s text := current_schema(); r text;
+           BEGIN
+             FOREACH r IN ARRAY ARRAY['anon', 'authenticated'] LOOP
+               IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN
+                 EXECUTE format('REVOKE ALL ON %I.agent_runs FROM %I', s, r);
+                 EXECUTE format('REVOKE ALL ON SEQUENCE %I.agent_runs_id_seq FROM %I', s, r);
+               END IF;
+             END LOOP;
+             IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'shiftlens_app') THEN
+               EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON %I.agent_runs TO shiftlens_app', s);
+               EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE %I.agent_runs_id_seq TO shiftlens_app', s);
+               EXECUTE format('DROP POLICY IF EXISTS shiftlens_app_rows ON %I.agent_runs', s);
+               EXECUTE format('CREATE POLICY shiftlens_app_rows ON %I.agent_runs FOR ALL TO shiftlens_app '
+                              'USING (company_id IN (SELECT id FROM %I.companies)) '
+                              'WITH CHECK (company_id IN (SELECT id FROM %I.companies))', s, s, s);
+             END IF;
+           END $mig$""",
+    ]),
 ]
 
 
@@ -674,6 +714,64 @@ def get_alert_destination(conn, company_id):
         return None, None
     import secretbox
     return dest, secretbox.decrypt(stored[dest], _alert_context(dest, company_id))
+
+
+# ---- agent runs (phase 25) ---------------------------------------------------------------------
+# One row per run; steps as compact arrays [tool, ok, ms, source, args_hash] (ok: true/false/null,
+# source: "exact" from the developer's code, "guessed" by the SDK from a tool result's text).
+
+def save_run(conn, company_id, output_id, run):
+    """Store one run; returns its id, or None if this request_id is already stored."""
+    cursor = conn.cursor()
+    cursor.execute("""
+        INSERT INTO agent_runs (company_id, output_id, request_id, status, prompt_version, model_version,
+                                tools_version, model_calls, steps_count, failed_steps, max_repeat, duration_ms, steps)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        ON CONFLICT (company_id, request_id) DO NOTHING RETURNING id
+    """, (int(company_id), output_id, run["request_id"], run["status"], run.get("prompt_version"),
+          run.get("model_version"), run.get("tools_version"), run["model_calls"], run["steps_count"],
+          run["failed_steps"], run["max_repeat"], run.get("duration_ms"), json.dumps(run["steps"])))
+    row = cursor.fetchone()
+    return row[0] if row else None
+
+
+_RUN_COLS = """r.id, r.request_id, r.created_at, r.status, r.prompt_version, r.model_version, r.tools_version,
+               r.model_calls, r.steps_count, r.failed_steps, r.max_repeat, r.duration_ms, r.steps"""
+
+
+def _run(row, full=False):
+    steps = row[12] or []
+    out = {"id": row[0], "request_id": row[1], "created_at": row[2], "status": row[3], "prompt_version": row[4],
+           "model_version": row[5], "tools_version": row[6], "model_calls": row[7], "steps_count": row[8],
+           "failed_steps": row[9], "max_repeat": row[10], "duration_ms": row[11],
+           "tools": list(dict.fromkeys(st[0] for st in steps))}
+    if full:
+        out["steps"] = [{"tool": st[0], "ok": st[1], "ms": st[2], "status_source": st[3], "args_hash": st[4]}
+                        for st in steps]
+    return out
+
+
+def list_runs(conn, company_id, limit=50):
+    cursor = conn.cursor()
+    cursor.execute(f"""SELECT {_RUN_COLS} FROM agent_runs r WHERE r.company_id = %s
+                       ORDER BY r.created_at DESC, r.id DESC LIMIT %s""", (int(company_id), int(limit)))
+    return [_run(r) for r in cursor.fetchall()]
+
+
+def get_run(conn, company_id, run_id):
+    """One run with its steps, question and final answer; None if not this bot's."""
+    cursor = conn.cursor()
+    cursor.execute(f"""SELECT {_RUN_COLS}, o.prompt, o.response, o.quality_flags, o.similarity, o.is_anomaly
+                       FROM agent_runs r LEFT JOIN outputs o ON o.id = r.output_id
+                       WHERE r.company_id = %s AND r.id = %s""", (int(company_id), int(run_id)))
+    row = cursor.fetchone()
+    if not row:
+        return None
+    out = _run(row, full=True)
+    out.update({"question": row[13], "answer": row[14], "quality_flags": list(row[15] or []),
+                "distance": None if row[16] is None else round(1.0 - float(row[16]), 4),
+                "flagged": bool(row[17])})
+    return out
 
 
 def get_webhook_secret(conn, company_id):
@@ -871,7 +969,7 @@ def delete_company(conn, company_id):
     # this row and then fails on the foreign key, instead of slipping a row in between our
     # DELETE FROM outputs and DELETE FROM companies
     cursor.execute("SELECT id FROM companies WHERE id = %s FOR UPDATE", (int(company_id),))
-    for table in ("investigations", "incidents", "alerts", "outputs", "llm_usage",
+    for table in ("investigations", "incidents", "alerts", "agent_runs", "outputs", "llm_usage",
                   "bot_settings", "digests", "baseline_reviews"):
         cursor.execute(f"DELETE FROM {table} WHERE company_id = %s", (int(company_id),))
         counts[table] = cursor.rowcount
@@ -1041,6 +1139,7 @@ def get_rows_missing_embeddings(conn, limit=200, company_id=None):
     sql = """
         SELECT id, prompt, response FROM outputs
         WHERE  (prompt_embedding IS NULL OR response_embedding IS NULL)
+        AND    btrim(coalesce(response, '')) <> '' AND lower(coalesce(status, '')) NOT IN ('error', 'timeout', 'failed', 'failure')      -- failed calls and empty answers are never embedded
     """
     args = []
     if company_id is not None:
@@ -1086,6 +1185,7 @@ def get_baseline_outputs(conn, company_id, limit=500):
         WHERE company_id    = %s
         AND   is_anomaly    = 0
         AND   (quality_score IS NULL OR quality_score > 6.0)
+        AND   btrim(coalesce(response, '')) <> '' AND lower(coalesce(status, '')) NOT IN ('error', 'timeout', 'failed', 'failure')
         ORDER BY timestamp ASC
         LIMIT %s
     """, (int(company_id), int(limit)))
@@ -1435,7 +1535,8 @@ def accepted_rows(conn, company_id, limit=500, older_than_hours=None):
     (id, ts, vector, response, latency_ms)."""
     cursor = conn.cursor()
     sql = """SELECT id, "timestamp", response_embedding, response, latency_ms FROM outputs
-             WHERE company_id = %s AND is_anomaly = 0 AND response_embedding IS NOT NULL"""
+             WHERE company_id = %s AND is_anomaly = 0 AND response_embedding IS NOT NULL
+             AND btrim(coalesce(response, '')) <> '' AND lower(coalesce(status, '')) NOT IN ('error', 'timeout', 'failed', 'failure')"""            # phase 25: never failed calls or empty answers
     args = [int(company_id)]
     if older_than_hours is not None:
         sql += """ AND "timestamp" < now() - make_interval(hours => %s)"""
@@ -1597,13 +1698,15 @@ def distance_series(conn, company_id, start, end, limit=600):
     """Per-answer points for a chart: time, distance to normal, flags, versions."""
     cursor = conn.cursor()
     cursor.execute("""
-        SELECT "timestamp", request_id, id, similarity, is_anomaly, is_nonanswer, prompt_version, model_version
+        SELECT "timestamp", request_id, id, similarity, is_anomaly, is_nonanswer, prompt_version, model_version,
+               lower(coalesce(status, '')) IN ('error', 'timeout', 'failed', 'failure'), btrim(coalesce(response, '')) = ''
         FROM outputs WHERE company_id = %s AND "timestamp" BETWEEN %s AND %s
         ORDER BY "timestamp" LIMIT %s
     """, (int(company_id), start, end, int(limit)))
     return [{"t": r[0], "request_id": r[1] or f"out-{r[2]}",
              "distance": None if r[3] is None else round(1.0 - float(r[3]), 4),
-             "flagged": bool(r[4]), "nonanswer": bool(r[5]), "prompt_version": r[6], "model_version": r[7]}
+             "flagged": bool(r[4]), "nonanswer": bool(r[5]), "prompt_version": r[6], "model_version": r[7],
+             "error": bool(r[8]), "empty": bool(r[9]) and not r[8]}
             for r in cursor.fetchall()]
 
 
@@ -1628,13 +1731,19 @@ def bot_counts(conn, company_id):
         SELECT count(*),
                count(*) FILTER (WHERE "timestamp" > now() - interval '24 hours'),
                count(*) FILTER (WHERE "timestamp" > now() - interval '24 hours' AND is_anomaly = 1),
-               count(*) FILTER (WHERE "timestamp" > now() - interval '24 hours' AND is_nonanswer),
-               max("timestamp")
+               count(*) FILTER (WHERE "timestamp" > now() - interval '24 hours' AND is_nonanswer
+                                AND lower(coalesce(status, '')) NOT IN ('error', 'timeout', 'failed', 'failure')),
+               max("timestamp"),
+               count(*) FILTER (WHERE "timestamp" > now() - interval '24 hours'
+                                AND lower(coalesce(status, '')) IN ('error', 'timeout', 'failed', 'failure')),
+               count(*) FILTER (WHERE "timestamp" > now() - interval '24 hours' AND btrim(coalesce(response, '')) = ''
+                                AND lower(coalesce(status, '')) NOT IN ('error', 'timeout', 'failed', 'failure'))
         FROM outputs WHERE company_id = %s
     """, (int(company_id),))
-    total, day, flagged, nonans, last = cursor.fetchone()
+    total, day, flagged, nonans, last, errors, empty = cursor.fetchone()
     cursor.execute("SELECT count(*) FROM incidents WHERE company_id = %s AND status = 'open'", (int(company_id),))
     open_n = cursor.fetchone()[0]
     return {"answers_total": total, "answers_24h": day, "flagged_24h": flagged, "nonanswers_24h": nonans,
             "flagged_rate_24h": round(flagged / day, 4) if day else None, "last_answer_at": last,
+            "errors_24h": errors, "empty_24h": empty,
             "open_incidents": open_n}
