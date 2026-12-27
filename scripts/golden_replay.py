@@ -43,6 +43,7 @@ def stream():
 
 
 def run(out_path, code=ROOT):
+    out_path = Path(out_path).resolve()     # before chdir: the file lands where it was asked for
     os.environ["PGOPTIONS"] = f"-c search_path={SCHEMA}"
     os.environ["LEARNING_MIN_HOURS"] = "1"
     os.environ["INVESTIGATIONS_ENABLED"] = "0"
