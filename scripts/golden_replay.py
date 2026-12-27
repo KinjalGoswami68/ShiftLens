@@ -1,0 +1,106 @@
+"""
+Golden replay: send one fixed answer stream through the real POST /ingest and record what the
+server decided for every answer, so a refactor can prove it changed nothing.
+
+    python scripts/golden_replay.py --out before.json
+    python scripts/golden_replay.py --out after.json
+    python scripts/golden_replay.py --compare before.json after.json
+
+Runs against a fresh scratch schema in the configured Postgres (PGOPTIONS search_path), never
+public, and drops it at the end. Real embeddings (local model), real database code, real incident
+rules. Turned off: investigations, alerts, spot-checks, the baseline review, Munito. Readiness
+needs one clock hour instead of two (LEARNING_MIN_HOURS=1) so the bot becomes ready within the run.
+
+Stream (fixtures/m10, seed 1): 150 normal answers on prompt v1, then 40 answers on prompt v2 (the
+upsell prompt), then 5 failed calls and 3 empty answers.
+"""
+import argparse
+import json
+import os
+import sys
+import time
+import uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCHEMA = f"golden_{uuid.uuid4().hex[:8]}"
+
+
+def stream():
+    pool = lambda name: [json.loads(l) for l in open(ROOT / "fixtures" / "m10" / f"seed1_{name}.jsonl", encoding="utf-8") if l.strip()]
+    out = [dict(prompt=r["prompt"], response=r["response"], prompt_version="v1", model_version=r["model"],
+                request_id=f"n{i:03d}") for i, r in enumerate(pool("normal")[:150])]
+    out += [dict(prompt=r["prompt"], response=r["response"], prompt_version="v2", model_version=r["model"],
+                 request_id=f"p{i:03d}") for i, r in enumerate(pool("prompt_v2")[:40])]
+    out += [dict(prompt=f"Where is order {i}?", response="", status="error", prompt_version="v2",
+                 model_version="openai/gpt-oss-20b", request_id=f"e{i}") for i in range(5)]
+    out += [dict(prompt=f"Can I pay later for order {i}?", response="", prompt_version="v2",
+                 model_version="openai/gpt-oss-20b", request_id=f"z{i}") for i in range(3)]
+    return out
+
+
+def run(out_path):
+    os.environ["PGOPTIONS"] = f"-c search_path={SCHEMA}"
+    os.environ["LEARNING_MIN_HOURS"] = "1"
+    os.environ["INVESTIGATIONS_ENABLED"] = "0"
+    os.environ.pop("MUNITO_API_KEY", None)
+    sys.path.insert(0, str(ROOT))
+    import database
+    with database.connection() as conn:                      # search_path is the scratch schema
+        conn.cursor().execute(f'CREATE SCHEMA "{SCHEMA}"')
+    try:
+        database.create_tables()
+        import main
+        from fastapi.testclient import TestClient
+        sent, scheduled = [], []
+        main._notify = lambda cid, text, event=None: sent.append((event or {}).get("type", "message")) or True
+        main._schedule_investigation = lambda *a, **k: scheduled.append(1)
+        main.spotcheck.sampled = lambda *a: False
+        main.review.run = lambda *a, **k: None
+        with database.connection() as conn:
+            bot = database.register_company(conn, "Golden replay bot")
+        client = TestClient(main.app)
+        results, t0 = [], time.monotonic()
+        for i, a in enumerate(stream()):
+            r = client.post("/ingest", json=a, headers={"X-API-Key": bot["api_key"]})
+            d = r.json()
+            results.append({k: d.get(k) for k in ("request_id", "status", "is_anomaly", "distance", "drift_alert",
+                                                   "quality_flags", "incident", "learning_state", "threshold")} | {"http": r.status_code})
+            if i % 25 == 0:
+                print(f"  {i + 1} answers, {time.monotonic() - t0:.0f} s", flush=True)
+        with database.connection() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT status, severity, reasons, signal_count, slack_messages FROM incidents ORDER BY id")
+            incs = [list(r) for r in cur.fetchall()]
+            cur.execute("SELECT alert_type, message FROM alerts ORDER BY id")
+            alerts = [list(r) for r in cur.fetchall()]
+            learning = database.get_learning(conn, bot["company_id"])
+        doc = {"answers": results, "incidents": incs, "alerts": alerts, "messages": sent, "investigations_scheduled": len(scheduled),
+               "learning": {k: learning.get(k) for k in ("state", "threshold")} if learning else None}
+        Path(out_path).write_text(json.dumps(doc, indent=1, default=str), encoding="utf-8")
+        print(f"wrote {out_path}: {len(results)} answers, {len(incs)} incidents, {len(alerts)} alerts, "
+              f"{sum(1 for r in results if r['is_anomaly'])} flagged, final state {doc['learning']}")
+    finally:
+        with database.connection() as conn:
+            conn.cursor().execute(f'DROP SCHEMA IF EXISTS "{SCHEMA}" CASCADE')
+        print(f"scratch schema {SCHEMA} dropped")
+
+
+def compare(a, b):
+    A, B = (json.loads(Path(p).read_text(encoding="utf-8")) for p in (a, b))
+    diffs = [(i, x, y) for i, (x, y) in enumerate(zip(A["answers"], B["answers"])) if x != y]
+    for i, x, y in diffs[:10]:
+        print(f"answer {i}: {x}\n       -> {y}")
+    same = {k: A[k] == B[k] for k in ("incidents", "alerts", "messages", "investigations_scheduled", "learning")}
+    print(f"answers: {len(A['answers'])} vs {len(B['answers'])}, differing: {len(diffs)}; " + ", ".join(f"{k} same: {v}" for k, v in same.items()))
+    return not diffs and all(same.values()) and len(A["answers"]) == len(B["answers"])
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out")
+    ap.add_argument("--compare", nargs=2)
+    args = ap.parse_args()
+    if args.compare:
+        sys.exit(0 if compare(*args.compare) else 1)
+    run(args.out)

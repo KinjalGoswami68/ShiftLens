@@ -103,6 +103,9 @@ from database import (
 )
 from alerts import send_slack_text
 import alerts as alert_send
+import _engine_path  # noqa: F401  (sdk/shiftlens/engine)
+from shiftlens.engine import pipeline as engine
+from pg_store import PgStore
 import safe_webhook
 import auth
 import secretbox
@@ -342,107 +345,29 @@ async def database_unavailable(request: Request, exc: psycopg2.OperationalError)
 # REASSESS_LEARNING accepted answers while not ready, and every REFRESH_EVERY
 # answers or REFRESH_SECONDS once ready.
 # ---------------------------------------------------------------------------
-REASSESS_LEARNING = 10
-REFRESH_EVERY     = 100
-REFRESH_SECONDS   = 3600
-ASSESS_MAX_ROWS   = 300    # assessment cost grows with rows^2; ~2 s at 300 on Render's 0.1 CPU
-
-_cache = {}   # company_id -> state dict (see _build_state)
+# Baseline state, distance, drift, version check and incident step live in
+# shiftlens.engine.pipeline (phase 28, L1): the same code runs in local mode.
+_cache = engine._cache          # company_id -> state dict; cleared after imports and key changes
+_public_state = engine.public_state
 
 
-def _baseline_rows(conn, company_id, learning):
-    """Before ready: the latest accepted answers. Once ready: the frozen anchor plus
-    accepted answers older than ROLLING_DELAY_H (not refreshed during an incident)."""
-    if learning["state"] != "ready":
-        return accepted_rows(conn, company_id, limit=ROLLING_ROWS), False
-    anchor = rows_by_ids(conn, learning["anchor_ids"] or [])
-    if incident_open(conn, company_id):
-        cached = _cache.get(company_id)
-        if cached and cached.get("rows"):
-            return cached["rows"], True          # frozen while the incident is open
-        rolling = []
-    else:
-        rolling = accepted_rows(conn, company_id, limit=ROLLING_ROWS, older_than_hours=ROLLING_DELAY_H)
-    seen, rows = set(), []
-    for r in list(anchor) + list(rolling):
-        if r[0] not in seen:
-            seen.add(r[0])
-            rows.append(r)
-    return rows, False
+def _log(text):
+    print(text, flush=True)
 
 
-def _drift_monitors(vectors, rows, previous=None):
-    """M7: CUSUM on the z-score of each answer's kNN distance, and a Bernoulli CUSUM
-    on the refusal/empty rate, both against this company's own baseline. Running
-    sums carry over a rebuild so it cannot reset a building alarm."""
-    if len(vectors) < 10:
-        return {"dist_cusum": None, "rate_cusum": None, "stats": None}
-    stats = baseline_stats(vectors, [r[3] for r in rows], [r[4] for r in rows])
-    dc = DistanceCUSUM(stats["dist_mean"], stats["dist_sd"])
-    rc = RateCUSUM(stats["refusal_rate"])
-    if previous:
-        if previous.get("dist_cusum"):
-            dc.s = previous["dist_cusum"].s
-        if previous.get("rate_cusum"):
-            rc.s = previous["rate_cusum"].s
-    return {"dist_cusum": dc, "rate_cusum": rc, "stats": stats}
+def _on_ready(company_id, anchor_ids):
+    """M14 step 5: review what is about to be frozen as normal (background, never blocks ingest)."""
+    threading.Thread(target=review.run, args=(company_id, None, anchor_ids,
+                                              lambda cid, text: _notify(cid, text, {"type": "baseline_review"})),
+                     daemon=True, name="baseline-review").start()
 
 
 def _build_state(conn, company_id, previous=None):
-    learning = get_learning(conn, company_id) or {"state": "learning", "anchor_ids": None}
-    rows, frozen = _baseline_rows(conn, company_id, learning)
-    rows = sorted(rows, key=lambda r: r[1])[-ASSESS_MAX_ROWS:] if len(rows) > ASSESS_MAX_ROWS else rows
-    vectors = np.array([r[2] for r in rows], dtype=np.float32) if rows else np.zeros((0, 384), np.float32)
-    a = assess(vectors, [r[1] for r in rows])
-    state = "ready" if learning["state"] == "ready" else a["state"]   # once ready, stays ready
-    if state != learning["state"] or a["threshold"] != learning.get("threshold"):
-        save_learning(conn, company_id, state, a["threshold"], a["low"], a["high"],
-                      anchor_ids=[r[0] for r in rows] if state == "ready" else None)
-        if state == "ready" and learning["state"] != "ready":
-            # M14 step 5: review what is about to be frozen as normal (background, never blocks ingest)
-            threading.Thread(target=review.run, args=(company_id, None, [r[0] for r in rows], lambda cid, text: _notify(cid, text, {"type": "baseline_review"})),
-                             daemon=True, name="baseline-review").start()
-        if state != learning["state"]:
-            print(f"company {company_id}: {learning['state']} -> {state} "
-                  f"(n={a['n']}, {a['hours']} h, threshold {a['threshold']} +/- {a['margin_pct']}%)", flush=True)
-    return {
-        "state"        : state,
-        "assessment"   : a,
-        "rows"         : rows,
-        "baseline"     : unit(vectors) if len(vectors) else None,
-        "threshold"    : a["threshold"],
-        "frozen"       : frozen,
-        **_drift_monitors(vectors, rows, previous),
-        "since_build"  : 0,
-        "built_at"     : time.monotonic(),
-    }
+    return engine.build_state(PgStore(conn), company_id, previous=previous, on_ready=_on_ready, log=_log)
 
 
 def _get_state(conn, company_id):
-    st = _cache.get(company_id)
-    if st is not None:
-        st["since_build"] += 1
-        due = (st["since_build"] >= REASSESS_LEARNING if st["state"] != "ready"
-               else st["since_build"] >= REFRESH_EVERY or time.monotonic() - st["built_at"] > REFRESH_SECONDS)
-        if not due:
-            return st
-    _cache[company_id] = _build_state(conn, company_id, previous=st)
-    return _cache[company_id]
-
-
-def _public_state(st):
-    a = st["assessment"]
-    return {
-        "learning_state"   : st["state"],
-        "detection_active" : st["state"] != "learning",
-        "alerts_to_slack"  : st["state"] == "ready",
-        "baseline_answers" : a["n"],
-        "hours_of_traffic" : a["hours"],
-        "threshold"        : a["threshold"],
-        "threshold_margin" : None if a["width"] is None else round(a["width"] / 2, 4),
-        "threshold_margin_pct": a["margin_pct"],
-        "why"              : a["why"] if st["state"] != "ready" else "ready",
-    }
+    return engine.get_state(PgStore(conn), company_id, on_ready=_on_ready, log=_log)
 
 
 class RegisterData(BaseModel):
@@ -777,81 +702,16 @@ def _ingest_core(company, data, after_save=None):
     meta["source"] = "live"
 
     with connection() as conn:
-        # A client retry with the same request_id: already stored, do nothing.
-        if output_exists(conn, company_id, meta["request_id"]):
-            return {"status": "duplicate", "request_id": meta["request_id"],
-                    "message": "Already received; nothing stored."}
-
-        state = _get_state(conn, company_id)
-        level = state["state"]                     # learning | provisional | ready
-        ready = level == "ready"
-
-        # Per-answer detection (provisional and ready): distance to the 5th-nearest
-        # baseline answer above the company's threshold.
-        distance = similarity = None
-        is_anomaly = False
-        if level != "learning" and state["baseline"] is not None and not failed_call:
-            distance   = knn_distance(state["baseline"], response_vector)
-            similarity = round(1.0 - distance, 4)
-            is_anomaly = distance > state["threshold"]
-
-        # M7 drift (system-computed, not the client's quality_score): CUSUM on the
-        # distance z-score, and on the refusal/empty rate.
-        cusum_result = {"alert": False, "message": ""}
-        if level != "learning" and state["dist_cusum"] is not None and distance is not None:
-            dist_alarm, z = state["dist_cusum"].update(distance)
-            refusal_alarm = state["rate_cusum"].update(is_refusal_or_empty(response))
-            if dist_alarm:
-                cusum_result = {"alert": True, "type": "drift",
-                                "message": (f"Answers are drifting away from normal: the running sum of distance "
-                                            f"z-scores crossed {state['dist_cusum'].h:g} (this answer z = {z:.1f})")}
-            elif refusal_alarm:
-                cusum_result = {"alert": True, "type": "refusal_drift",
-                                "message": (f"Refusals or empty answers are rising above this bot's usual "
-                                            f"{state['rate_cusum'].p0:.0%}")}
-        drift_alert = cusum_result["alert"]
-
-        output_id = save_output(
-            conn,
-            company_id    = company_id,
-            prompt        = prompt,
-            response      = response,
-            quality_score = quality,
-            is_anomaly    = int(is_anomaly),
-            similarity    = similarity,
-            prompt_embedding   = prompt_vector,
-            response_embedding = response_vector,
-            meta          = meta,
-        )
-        if output_id is None:   # lost a race with an identical retry
-            is_anomaly = drift_alert = False
-        extra = after_save(conn, output_id) if (after_save and output_id is not None) else None
-
-        # Every alarm is stored for the dashboard (provisional and ready).
-        if is_anomaly:
-            msg = f"Distance {distance:.3f} to the 5th-nearest normal answer is above the threshold {state['threshold']:.3f}"
-            save_alert(conn, company_id=company_id, alert_type="anomaly",
-                       message=f"Score: {_fmt_score(quality)} | {msg}")
-        if drift_alert:
-            save_alert(conn, company_id=company_id, alert_type=cusum_result["type"], message=cusum_result["message"])
-        version_trigger = _check_new_version(conn, company_id, meta) if ready and output_id is not None else None
-        if version_trigger:
-            save_alert(conn, company_id=company_id, alert_type="version_regression",
-                       message=version_trigger["message"])
-
-        # M8: alarms become incidents. Slack goes only through the incident: opened (with
-        # the investigation note), escalated, resolved. Drift and version alarms need a
-        # ready baseline; M14 day-1 quality reasons work from the first answer.
-        incident_msgs, incident = [], None
-        if ready and output_id is not None:
-            alarms = ({cusum_result["type"]} if drift_alert else set()) | (
-                {"version_regression"} if version_trigger else set())
-            signal = (is_anomaly or bool(alarms) or meta["is_nonanswer"] or (meta["status"] or "") in HARD_STATUSES
-                      or bool(meta["quality_flags"]))
-            incident_msgs, incident = _incident_step(conn, company_id, alarms, signal)
-        elif output_id is not None and meta["quality_flags"]:
-            incident_msgs, incident = _incident_step(conn, company_id, set(), True, quality_only=True)
+        r = engine.process_answer(PgStore(conn), company_id, prompt, response, meta, (prompt_vector, response_vector),
+                                  quality_score=quality, on_ready=_on_ready, log=_log,
+                                  after_save=(lambda output_id: after_save(conn, output_id)) if after_save else None)
     # <- transaction committed and connection closed here
+    if r["duplicate"]:      # a client retry with the same request_id: already stored, do nothing
+        return {"status": "duplicate", "request_id": meta["request_id"],
+                "message": "Already received; nothing stored."}
+    state, level, ready, output_id = r["state"], r["level"], r["ready"], r["output_id"]
+    distance, similarity, is_anomaly, drift_alert = r["distance"], r["similarity"], r["is_anomaly"], r["drift_alert"]
+    version_trigger, incident_msgs, incident, extra = r["version_trigger"], r["incident_msgs"], r["incident"], r["extra"]
 
     # M14 step 4: a fixed sample of answers gets an LLM spot-check in the background; the
     # context (RAG documents) goes only into that in-memory queue and is never stored.
@@ -1011,30 +871,6 @@ _pending_investigations = set()
 _pending_lock           = threading.Lock()
 
 
-VERSION_CHECK_AT = (10, 30)   # check a new version when it has this many answers
-
-
-def _check_new_version(conn, company_id, meta):
-    """Version regression trigger (see investigation.check_version_group).
-    Returns a trigger dict, or None. Each field/value alerts at most once."""
-    for field in VERSION_FIELDS:
-        value = meta.get(field)
-        if not value or count_version_rows(conn, company_id, field, value) not in VERSION_CHECK_AT:
-            continue
-        if version_alert_exists(conn, company_id, field, value):
-            continue
-        first, base, group = version_group(conn, company_id, field, value)
-        if first is None or not base:      # nothing earlier to compare with
-            continue
-        signals = check_version_group(base, group, field, value)
-        if signals:
-            return {"type": "version_regression", "field": field, "value": value, "first_seen": first,
-                    "signals": signals,
-                    "message": f"[{field}={value}] answers changed after {field} became '{value}': "
-                               + "; ".join(s["signal"].replace("_", " ") for s in signals)}
-    return None
-
-
 def _schedule_investigation(company_id, company_name, trigger=None, incident=None):
     """Background thread: wait for more of the incident to arrive, investigate, then
     send the incident's 'opened' Slack message with the investigation note in it
@@ -1160,38 +996,6 @@ def _incident_event(company_name, inc, action, result=None):
     return event
 
 
-def _incident_step(conn, company_id, alarms, signal, quality_only=False):
-    """Load the company's current incident, close it if quiet, apply this answer's
-    signal, store it. Returns (actions that need a Slack message, incident).
-    quality_only: a bot still learning; only the day-1 quality rates count (M14)."""
-    now = datetime.now(timezone.utc)
-    inc = current_incident(conn, company_id, flap_hours=incidents.FLAP_HOURS)
-    msgs = []
-    inc, actions = incidents.sweep(inc, now)
-    if signal:
-        window = window_counts(conn, company_id)
-        if quality_only:
-            reasons = day1.rate_reasons(window["quality_flags"])
-            sev = 3 if reasons else None
-        else:
-            sev, reasons = incidents.severity_for(window, alarms)
-        inc, more = incidents.step(inc, {"severity": sev, "reasons": reasons}, now)
-        actions += more
-    for a in actions:
-        if incidents.slack_allowed(inc, a):
-            inc["slack_messages"] += 1      # reserve the slot now; sent after commit
-            msgs.append(a)
-    # Store every change: an action, or a signal on an open incident (last_signal_at,
-    # signal_count and reasons move even when no action results; without this the
-    # incident closed 30 min after its first signal).
-    if actions or (signal and inc is not None):
-        inc["id"] = save_incident(conn, company_id, inc)
-    if actions:
-        print(f"company {company_id}: incident #{inc['id']} {', '.join(actions)} "
-              f"({SEV_LABEL[inc['severity']]}, {inc['status']})", flush=True)
-    return msgs, inc
-
-
 def _incident_text(company_name, inc, action, note=None):
     sev = SEV_LABEL[inc["severity"]]
     reasons = "\n".join(f"- {r}" for r in inc["reasons"][:5])
@@ -1227,8 +1031,7 @@ def _incident_sweeper():
             print(f"incident sweeper: {safe_error(e)}", flush=True)
 
 
-def _fmt_score(score):
-    return "n/a" if score is None else score
+
 
 
 @app.delete("/company")

@@ -20,6 +20,11 @@ class FakeConn:
 
 
 class Ingest(unittest.TestCase):
+    # the fake store (this test case): only what the pipeline calls in these tests
+    def output_exists(self, cid, request_id): return False
+    def save_output(self, cid, **kw): return self.saved.append(kw) or 7
+    def save_alert(self, *a, **k): return None
+
     def setUp(self):
         self.saved, self.embedded, self.steps, self.spot = [], [], [], []
         vec = [1.0] + [0.0] * 383
@@ -27,16 +32,15 @@ class Ingest(unittest.TestCase):
                  "rate_cusum": mock.Mock(update=lambda x: False)}
         patches = [
             mock.patch.object(main, "_authenticate", lambda key: {"id": 41, "company_name": "Acme bot"}),
+            # phase 28: the per-answer steps run in shiftlens.engine.pipeline through a store
             mock.patch.object(main, "connection", lambda *a, **k: FakeConn()),
-            mock.patch.object(main, "output_exists", lambda *a: False),
-            mock.patch.object(main, "_get_state", lambda conn, cid: state),
+            mock.patch.object(main, "PgStore", lambda conn: self),
+            mock.patch.object(main.engine, "get_state", lambda store, cid, **k: state),
             mock.patch.object(main, "_public_state", lambda st: {}),
             mock.patch.object(main, "embed", lambda texts: self.embedded.append(texts) or [vec, vec]),
-            mock.patch.object(main, "knn_distance", lambda base, v: 0.1),
-            mock.patch.object(main, "save_output", lambda conn, **kw: self.saved.append(kw) or 7),
-            mock.patch.object(main, "save_alert", lambda *a, **k: None),
-            mock.patch.object(main, "_check_new_version", lambda *a: None),
-            mock.patch.object(main, "_incident_step", lambda conn, cid, alarms, signal, quality_only=False:
+            mock.patch.object(main.engine, "knn_distance", lambda base, v: 0.1),
+            mock.patch.object(main.engine, "check_new_version", lambda *a: None),
+            mock.patch.object(main.engine, "incident_step", lambda store, cid, alarms, signal, quality_only=False, **k:
                               self.steps.append(signal) or ([], None)),
             mock.patch.object(main.spotcheck, "sampled", lambda *a: True),
             mock.patch.object(main.spotcheck, "submit", lambda *a: self.spot.append(a)),
