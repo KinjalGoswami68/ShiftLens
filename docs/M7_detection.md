@@ -42,6 +42,9 @@ Refusal/empty rate: control 0%, regression 90%.
 **PASS**: control gives 0 alarms; the regression is detected (refusal CUSUM after 2 answers,
 distance CUSUM after 24); in the mixed stream no alarm comes before the switch.
 
+_Note (27 Dec 2026): measured with the M7 evaluation loop (`scripts/m7_eval.py`), which learns from the whole baseline at once. The production pipeline's numbers, which depend on how much history a bot has, are in `docs/SCORECARD.md`._
+
+
 Observations:
 - Not one regression answer is flagged on its own: the degraded answers are short, on-topic and
   plausible. Only the stream-level CUSUMs see it, which is the case for M7's design.

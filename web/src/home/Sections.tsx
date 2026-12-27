@@ -158,13 +158,14 @@ function IncidentShot() {
 
 /* ---- 4. scorecard (docs/SCORECARD.md: the production pipeline, scripted scenarios, one run each) ---- */
 const CATCHES = [
-  "A prompt change with prompt_version set: found at the 10-answer check.",
-  "A model swap: found at the 30-answer check.",
-  "Normal traffic and a harmless version bump: no incident.",
+  "A prompt change with prompt_version set: found by the 10-answer check in all 6 runs; the cause was named in 5.",
+  "A model swap: found at the 30-answer check in all 6 runs, cause named.",
+  "A change with no version label on a bot with about 7 days of history: found in all 3 runs, after 8 to 35 answers.",
 ];
 const MISSES = [
-  "A change with no version label on a bot with about a day of history: not found in 100 answers in our test. Set prompt_version.",
-  "A shift in what users ask about: found after 12 answers, but the cause came out \"unknown\" instead of a topic shift.",
+  "A change with no version label on a bot with about a day of history: found in 1 of 3 runs (after 41 answers). Set prompt_version.",
+  "False alarms: 1 of 3 test bots opened \"answers drifting\" incidents on normal traffic, after 7 answers and once during its 7 days of history.",
+  "A shift in what users ask about: found after 3 to 12 answers, but the cause came out \"unknown\" instead of a topic shift.",
   "A change while the bot is still learning (its first 30 answers): nothing is flagged yet, so those answers can become part of what it learns as normal.",
   "Factual errors: change detection does not check facts. Spot-checks catch some, on a sample, when you send your documents.",
 ];
@@ -188,7 +189,8 @@ function Scorecard() {
         <ScoreList title="Misses" items={MISSES} />
       </div>
       <p className="mx-auto mt-6 mb-0 max-w-[720px] text-[15px] leading-[1.55] text-mut">
-        Tested on scripted scenarios, one run each, through the same code the server runs.
+        Tested on scripted scenarios through the same code the server runs: 3 test bots, each with about 1 and
+        about 7 days of history, one run each.
       </p>
       <p className="mt-4 mb-0"><TextLink href={LINKS.scorecard}>Full results</TextLink></p>
     </Section>

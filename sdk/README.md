@@ -15,7 +15,7 @@ shiftlens.auto(prompt_version="v1")   # every OpenAI / Groq chat completion is t
 changes the prompt. Once the bot is ready, ShiftLens compares the first 10 answers on the new version with the
 answers before it (again after 30), and if they differ the incident says the likely cause is a
 prompt change. If you don't set it, or forget to change it with the prompt, a prompt change is
-only found by the slower drift detection (in the scorecard: 24 answers instead of 10) and the
+only found by the slower drift detection (in the scorecard, with about a day of history it was found in only 1 of 3 runs; with about 7 days, after 8 to 35 answers instead of at the 10-answer check) and the
 cause says "unknown". The model name is sent as `model_version` by itself, so model changes are
 checked the same way without extra code. `SHIFTLENS_PROMPT_VERSION` in the environment does the
 same as the argument (the argument wins).
