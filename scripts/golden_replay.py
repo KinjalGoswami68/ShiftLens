@@ -6,6 +6,9 @@ server decided for every answer, so a refactor can prove it changed nothing.
     python scripts/golden_replay.py --out after.json
     python scripts/golden_replay.py --compare before.json after.json
 
+    python scripts/golden_replay.py --code base --out before.json   # replay another checkout's code
+                                                                    # (CI: main's code vs the branch's)
+
 Runs against a fresh scratch schema in the configured Postgres (PGOPTIONS search_path), never
 public, and drops it at the end. Real embeddings (local model), real database code, real incident
 rules. Turned off: investigations, alerts, spot-checks, the baseline review, Munito. Readiness
@@ -39,12 +42,14 @@ def stream():
     return out
 
 
-def run(out_path):
+def run(out_path, code=ROOT):
     os.environ["PGOPTIONS"] = f"-c search_path={SCHEMA}"
     os.environ["LEARNING_MIN_HOURS"] = "1"
     os.environ["INVESTIGATIONS_ENABLED"] = "0"
     os.environ.pop("MUNITO_API_KEY", None)
-    sys.path.insert(0, str(ROOT))
+    code = Path(code).resolve()
+    sys.path.insert(0, str(code))           # that checkout's main.py, database.py, engine ...
+    os.chdir(code)
     import database
     with database.connection() as conn:                      # search_path is the scratch schema
         conn.cursor().execute(f'CREATE SCHEMA "{SCHEMA}"')
@@ -93,19 +98,33 @@ def run(out_path):
 
 def compare(a, b):
     A, B = (json.loads(Path(p).read_text(encoding="utf-8")) for p in (a, b))
+    resends = (A.get("retries_after_503", 0), B.get("retries_after_503", 0))
     diffs = [(i, x, y) for i, (x, y) in enumerate(zip(A["answers"], B["answers"])) if x != y]
     for i, x, y in diffs[:10]:
         print(f"answer {i}: {x}\n       -> {y}")
     same = {k: A[k] == B[k] for k in ("incidents", "alerts", "messages", "investigations_scheduled", "learning")}
     print(f"answers: {len(A['answers'])} vs {len(B['answers'])}, differing: {len(diffs)}; " + ", ".join(f"{k} same: {v}" for k, v in same.items()))
-    return not diffs and all(same.values()) and len(A["answers"]) == len(B["answers"])
+    print(f"resends after a 503: before {resends[0]}, after {resends[1]}")
+    def opened(doc):
+        out = {}
+        for i, r in enumerate(doc["answers"]):
+            inc = r.get("incident")
+            if inc and inc["id"] not in out:
+                out[inc["id"]] = f"#{inc['id']} opened at answer {i + 1} ({r['request_id']}), SEV{inc['severity']}"
+        return list(out.values())
+    print(f"incidents before: {len(A['incidents'])} {opened(A)}; after: {len(B['incidents'])} {opened(B)}")
+    ok = (not diffs and all(same.values()) and len(A["answers"]) == len(B["answers"]) and resends == (0, 0)
+          and all(r["http"] == 200 for r in A["answers"] + B["answers"]))
+    print("verdict:", "match" if ok else "no match")
+    return ok
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--out")
     ap.add_argument("--compare", nargs=2)
+    ap.add_argument("--code", default=str(ROOT), help="the checkout whose main.py is replayed")
     args = ap.parse_args()
     if args.compare:
         sys.exit(0 if compare(*args.compare) else 1)
-    run(args.out)
+    run(args.out, args.code)

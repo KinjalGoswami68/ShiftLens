@@ -1,0 +1,82 @@
+# Golden replay (phase 28): one fixed answer stream through the real POST /ingest, once on main's
+# code and once on this commit's code, in the same job, against a throwaway Postgres on the runner
+# (never Supabase, no secrets). Fails if any answer, the incidents, the alerts, the messages or the
+# learning state differ, if the answer counts differ, or if any answer had to be resent after a 503.
+# Results are posted as annotations, so they can be read without opening the log.
+
+name: golden
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: golden-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: shiftlens_golden
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      # 127.0.0.1: database.py turns TLS off only for a Postgres on this machine
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/shiftlens_golden
+      FASTEMBED_CACHE_PATH: ${{ github.workspace }}/../fastembed_cache   # one model for both checkouts
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+          cache: pip
+
+      - name: Install (exact versions from requirements.txt)
+        run: pip install -r requirements.txt
+
+      - name: Embedding model
+        run: python scripts/fetch_model.py
+
+      # A branch is compared with main; a push to main with the commit before it.
+      - name: Check out the code to compare with
+        run: |
+          if [ "${GITHUB_REF}" = "refs/heads/main" ] && [ -n "${{ github.event.before }}" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
+            base="${{ github.event.before }}"
+          else
+            base=$(git rev-parse origin/main)
+          fi
+          git worktree add --detach base "$base"
+          echo "base: $(git -C base log --oneline -1)"
+          echo "this: $(git log --oneline -1)"
+          echo "::notice title=Golden replay::comparing $(git -C base rev-parse --short HEAD) (before) with $(git rev-parse --short HEAD) (after)"
+
+      - name: Replay on the code before
+        run: python scripts/golden_replay.py --code base --out before.json
+
+      - name: Replay on this commit's code
+        run: python scripts/golden_replay.py --code . --out after.json
+
+      - name: Compare
+        run: |
+          set +e
+          python scripts/golden_replay.py --compare before.json after.json > compare.txt 2>&1
+          status=$?
+          set -e
+          cat compare.txt
+          while IFS= read -r line; do echo "::notice title=Golden replay::$line"; done < compare.txt
+          { echo '### Golden replay'; echo '```'; cat compare.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $status
