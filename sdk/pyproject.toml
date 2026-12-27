@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 # On PyPI as "shiftlens". Released by .github/workflows/publish-sdk.yml when a tag sdk-v<version> is pushed.
 name = "shiftlens"
-version = "0.2.0"
+version = "0.2.1"
 description = "Send chatbot prompts and responses to ShiftLens, which catches regressions and explains them."
 readme = "README.md"
 requires-python = ">=3.9"

@@ -27,8 +27,14 @@ def completion(text, model="m-1"):
     return Obj(model=model, choices=[Obj(message=Obj(content=text))])
 
 
-def chunk(text):
-    return Obj(choices=[Obj(delta=Obj(content=text))])
+def chunk(text, tool_calls=None):
+    return Obj(choices=[Obj(delta=Obj(content=text, tool_calls=tool_calls))])
+
+
+def tool_reply(text=None, model="m-1"):
+    """A reply that asks for a tool (content None, or a short preamble, plus tool_calls)."""
+    call = Obj(id="call_1", type="function", function=Obj(name="search_orders", arguments='{"order": "A1"}'))
+    return Obj(model=model, choices=[Obj(message=Obj(content=text, tool_calls=[call]))])
 
 
 def fake_openai():
@@ -39,8 +45,13 @@ def fake_openai():
         def create(self, **kwargs):
             if kwargs.get("fail"):
                 raise RuntimeError("provider down")
+            asks = kwargs.get("tools") and kwargs["messages"][-1]["role"] == "user"
             if kwargs.get("stream"):
+                if asks:
+                    return iter([chunk(None, [Obj(index=0, id="call_1")]), chunk(None, [Obj(index=0)])])
                 return iter([chunk("Hel"), chunk("lo"), chunk(None)])
+            if asks:
+                return tool_reply(kwargs.get("preamble"), kwargs.get("model"))
             return completion("Hello!", kwargs.get("model"))
 
     class AStream:
@@ -52,6 +63,8 @@ def fake_openai():
 
     class AsyncCompletions:
         async def create(self, **kwargs):
+            if kwargs.get("tools") and kwargs["messages"][-1]["role"] == "user":
+                return tool_reply(None, kwargs.get("model"))
             if kwargs.get("stream"):
                 return AStream([chunk("As"), chunk("ync")])
             return completion("Async hello", kwargs.get("model"))
@@ -70,7 +83,7 @@ class SDK(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.mkdtemp()
         os.environ["SHIFTLENS_HOME"] = self.home
-        for k in ("SHIFTLENS_API_KEY", "SENTINELAI_API_KEY"):
+        for k in ("SHIFTLENS_API_KEY", "SENTINELAI_API_KEY", "SHIFTLENS_PROMPT_VERSION"):
             os.environ.pop(k, None)
         sys.modules.pop("openai.resources.chat.completions", None)
         import shiftlens
@@ -106,6 +119,41 @@ class SDK(unittest.TestCase):
         self.assertEqual((p["prompt"], p["response"], p["model_version"], p["status"]), ("Can I return my phone?", "Hello!", "gpt-x", "ok"))
         self.assertIn("latency_ms", p)
 
+    def test_prompt_version_argument(self):
+        """0.2.1: auto(prompt_version=...) is sent with every answer; calling auto() again switches it."""
+        self.sl.init(api_key="sk-test"); self.sl.auto(prompt_version="v1")
+        self.oa.Completions().create(model="gpt-x", messages=MSGS)
+        self.assertEqual(self.wait_sent(1)[0]["prompt_version"], "v1")
+        self.sl.auto(prompt_version=" v2 ")
+        self.oa.Completions().create(model="gpt-x", messages=MSGS)
+        self.assertEqual(self.wait_sent(2)[1]["prompt_version"], "v2")
+        self.assertEqual(len(self.sl.stats()["patched"]), 2)                   # not patched twice
+
+    def test_prompt_version_from_environment_and_precedence(self):
+        os.environ["SHIFTLENS_PROMPT_VERSION"] = "env-3"
+        try:
+            self.sl.init(api_key="sk-test"); self.sl.auto()
+            self.oa.Completions().create(model="m", messages=MSGS)
+            self.assertEqual(self.wait_sent(1)[0]["prompt_version"], "env-3")
+            self.sl.auto(prompt_version="arg-4")                                   # the argument wins
+            self.oa.Completions().create(model="m", messages=MSGS)
+            self.assertEqual(self.wait_sent(2)[1]["prompt_version"], "arg-4")
+            self.sl.track("q", "a", prompt_version="explicit-5")                   # track() wins over both
+            self.assertEqual(self.wait_sent(3)[2]["prompt_version"], "explicit-5")
+        finally:
+            os.environ.pop("SHIFTLENS_PROMPT_VERSION", None)
+
+    def test_without_prompt_version_nothing_is_sent_for_it(self):
+        self.sl.init(api_key="sk-test"); self.sl.auto()
+        self.oa.Completions().create(model="m", messages=MSGS)
+        p = self.wait_sent(1)[0]
+        self.assertNotIn("prompt_version", p); self.assertEqual(p["model_version"], "m")
+
+    def test_prompt_version_is_cut_to_the_server_limit(self):
+        self.sl.init(api_key="sk-test"); self.sl.auto(prompt_version="x" * 500)
+        self.oa.Completions().create(model="m", messages=MSGS)
+        self.assertEqual(len(self.wait_sent(1)[0]["prompt_version"]), 128)
+
     def test_auto_is_idempotent(self):
         self.sl.init(api_key="sk-test")
         self.sl.auto(); self.sl.auto()
@@ -125,6 +173,30 @@ class SDK(unittest.TestCase):
         self.sl.track = boom
         out = self.oa.Completions().create(model="m", messages=MSGS)
         self.assertEqual(out.choices[0].message.content, "Hello!")
+
+    def test_tool_call_replies_are_not_sent_as_answers(self):
+        """Phase 25: a reply that asks for a tool is a step, not the answer; only the final
+        answer of the loop is sent (once, with the user's question)."""
+        self.sl.init(api_key="sk-test"); self.sl.auto()
+        tools = [{"type": "function", "function": {"name": "search_orders", "parameters": {}}}]
+        c = self.oa.Completions()
+        first = c.create(model="m", messages=MSGS, tools=tools)
+        self.assertEqual(first.choices[0].message.tool_calls[0].function.name, "search_orders")   # unchanged
+        c.create(model="m", messages=MSGS, tools=tools, preamble="Let me check that order.")       # text + tool call
+        list(c.create(model="m", messages=MSGS, tools=tools, stream=True))                         # streamed tool call
+        loop = MSGS + [{"role": "assistant", "tool_calls": [{"id": "call_1"}]},
+                       {"role": "tool", "tool_call_id": "call_1", "content": "ships tomorrow"}]
+        c.create(model="m", messages=loop, tools=tools)
+        sent = self.wait_sent(1)
+        time.sleep(0.2)
+        self.assertEqual([(x["prompt"], x["response"]) for x in self.sent], [("Can I return my phone?", "Hello!")])
+
+    def test_async_tool_call_reply_is_not_sent(self):
+        self.sl.init(api_key="sk-test"); self.sl.auto()
+        tools = [{"type": "function", "function": {"name": "search_orders", "parameters": {}}}]
+        asyncio.run(self.oa.AsyncCompletions().create(model="m", messages=MSGS, tools=tools))
+        time.sleep(0.2)
+        self.assertEqual(self.sent, [])
 
     def test_stream_passes_chunks_and_records_joined_text(self):
         self.sl.init(api_key="sk-test"); self.sl.auto()
