@@ -78,7 +78,7 @@ function Facts() {
 /* ---- 2. how it works ---- */
 const STEPS = [
   { n: "01", t: "Add two lines to your bot",
-    d: <>Install the SDK and call <code className="font-mono text-[.92em]">shiftlens.auto(prompt_version="v1")</code>. After about 30 answers it knows your bot's usual answers.</> },
+    d: <>Install the SDK and call <code className="font-mono text-[.92em] [overflow-wrap:anywhere]">shiftlens.auto(prompt_version="v1")</code>. After about 30 answers it knows your bot's usual answers.</> },
   { n: "02", t: "Change a prompt or a model",
     d: <>When you change <code className="font-mono text-[.92em]">prompt_version</code> or the model, ShiftLens compares the first 10 answers on the new version with the answers from before, and again after 30.</> },
   { n: "03", t: "See which answers changed",
