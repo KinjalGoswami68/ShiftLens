@@ -60,9 +60,14 @@ def run(out_path):
         with database.connection() as conn:
             bot = database.register_company(conn, "Golden replay bot")
         client = TestClient(main.app)
-        results, t0 = [], time.monotonic()
+        results, t0, retries = [], time.monotonic(), 0
         for i, a in enumerate(stream()):
-            r = client.post("/ingest", json=a, headers={"X-API-Key": bot["api_key"]})
+            for attempt in range(4):        # a 503 (the pooler dropped the connection) is resent, as the SDK does
+                r = client.post("/ingest", json=a, headers={"X-API-Key": bot["api_key"]})
+                if r.status_code != 503:
+                    break
+                retries += 1
+                time.sleep(5)
             d = r.json()
             results.append({k: d.get(k) for k in ("request_id", "status", "is_anomaly", "distance", "drift_alert",
                                                    "quality_flags", "incident", "learning_state", "threshold")} | {"http": r.status_code})
@@ -75,10 +80,10 @@ def run(out_path):
             cur.execute("SELECT alert_type, message FROM alerts ORDER BY id")
             alerts = [list(r) for r in cur.fetchall()]
             learning = database.get_learning(conn, bot["company_id"])
-        doc = {"answers": results, "incidents": incs, "alerts": alerts, "messages": sent, "investigations_scheduled": len(scheduled),
+        doc = {"retries_after_503": retries, "answers": results, "incidents": incs, "alerts": alerts, "messages": sent, "investigations_scheduled": len(scheduled),
                "learning": {k: learning.get(k) for k in ("state", "threshold")} if learning else None}
         Path(out_path).write_text(json.dumps(doc, indent=1, default=str), encoding="utf-8")
-        print(f"wrote {out_path}: {len(results)} answers, {len(incs)} incidents, {len(alerts)} alerts, "
+        print(f"wrote {out_path}: {len(results)} answers ({retries} resent after a 503), {len(incs)} incidents, {len(alerts)} alerts, "
               f"{sum(1 for r in results if r['is_anomaly'])} flagged, final state {doc['learning']}")
     finally:
         with database.connection() as conn:
