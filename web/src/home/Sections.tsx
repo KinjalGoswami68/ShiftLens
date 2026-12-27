@@ -78,9 +78,9 @@ function Facts() {
 /* ---- 2. how it works ---- */
 const STEPS = [
   { n: "01", t: "Add two lines to your bot",
-    d: <>Install the SDK and call <code className="font-mono text-[.92em]">shiftlens.auto()</code>. After about 30 answers it knows your bot's usual answers.</> },
+    d: <>Install the SDK and call <code className="font-mono text-[.92em]">shiftlens.auto(prompt_version="v1")</code>. After about 30 answers it knows your bot's usual answers.</> },
   { n: "02", t: "Change a prompt or a model",
-    d: <>ShiftLens compares the first 10 answers on the new version with the answers from before.</> },
+    d: <>When you change <code className="font-mono text-[.92em]">prompt_version</code> or the model, ShiftLens compares the first 10 answers on the new version with the answers from before, and again after 30.</> },
   { n: "03", t: "See which answers changed",
     d: <>If they differ, it opens one incident, names the likely cause and lists the answers.</> },
 ];
@@ -228,7 +228,7 @@ function YourData() {
 /* ---- 6. FAQ ---- */
 const FAQ: { q: string; a: ReactNode }[] = [
   { q: "What do I add to my bot?",
-    a: <>Two lines: <code className="font-mono text-[.92em]">import shiftlens</code> and <code className="font-mono text-[.92em]">shiftlens.auto()</code>. That covers OpenAI and Groq chat calls, and sends the model name as <code className="font-mono text-[.92em]">model_version</code>. For anything else, call <code className="font-mono text-[.92em]">shiftlens.track(question, answer)</code> or send one HTTP request. If you also send <code className="font-mono text-[.92em]">prompt_version</code> with <code className="font-mono text-[.92em]">track()</code>, it can tell you which change likely caused the shift.</> },
+    a: <>Two lines: <code className="font-mono text-[.92em]">import shiftlens</code> and <code className="font-mono text-[.92em]">shiftlens.auto(prompt_version="v1")</code>. That covers OpenAI and Groq chat calls, and sends the model name as <code className="font-mono text-[.92em]">model_version</code> by itself. When you change the prompt, change <code className="font-mono text-[.92em]">prompt_version</code> too (for example to <code className="font-mono text-[.92em]">"v2"</code>), so it can tell you a prompt change is the likely cause. For anything else, call <code className="font-mono text-[.92em]">shiftlens.track(question, answer)</code> or send one HTTP request.</> },
   { q: "How long before it works?",
     a: <>Checks for refusals, error text, repeated or garbled text and off-topic answers run from the first answer. Change detection needs at least 30 answers sent over at least 2 hours, and longer if your bot's answers vary a lot. You can import old answers to skip the wait.</> },
   { q: "Does it detect hallucinations?",

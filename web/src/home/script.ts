@@ -22,11 +22,11 @@ export const TABS: readonly Tab[] = [
     id: "install", label: "install",
     lines: [
       { text: "$ " + INSTALL_CMD, cls: "c" },
-      { text: "Successfully installed shiftlens-0.2.0", cls: "d" },
+      { text: "Successfully installed shiftlens-0.2.1", cls: "d" },
       blank,
       { text: "# support_bot.py: two lines at the top", cls: "d" },
       { text: "import shiftlens", cls: "k" },
-      { text: "shiftlens.auto()", cls: "k" },
+      { text: 'shiftlens.auto(prompt_version="v1")', cls: "k" },
       blank,
       { text: "$ python support_bot.py", cls: "c" },
       { text: "ShiftLens: registered bot 'support_bot on my-laptop'. Dashboard: https://shiftlens.pages.dev/app/ (sign in with the key saved in /home/you/.shiftlens/config.json).", cls: "d" },
