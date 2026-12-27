@@ -194,7 +194,8 @@ def incident_step(store, bot_id, alarms, signal, quality_only=False, now=None, l
 
 
 def fmt_score(score):
-    return "-" if score is None else f"{score:.1f}"
+    """As main._fmt_score before phase 28: "n/a", or the client's score as sent."""
+    return "n/a" if score is None else score
 
 
 def process_answer(store, bot_id, prompt, response, meta, vectors, quality_score=None,

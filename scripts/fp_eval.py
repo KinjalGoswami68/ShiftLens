@@ -1,7 +1,7 @@
 """
 Tracked detection numbers (M7 before/after, M10 scorecard).
 
-  python scripts/fp_eval.py              # all detectors in detector.DETECTORS
+  python scripts/fp_eval.py              # all detectors in legacy_detectors.DETECTORS
   python scripts/fp_eval.py --detectors m3
 
 False-positive rate: 6-fold cross-validation over the 60 ordinary Volt answers
@@ -24,6 +24,7 @@ import dev_truststore  # noqa: E402
 
 dev_truststore.maybe_enable()
 import detector     # noqa: E402
+import legacy_detectors  # noqa: E402  (evaluation-only detectors)
 import embeddings   # noqa: E402
 
 
@@ -38,7 +39,7 @@ def load():
 
 
 def evaluate(name, normal_v, v2_v, bad_v, folds=6):
-    fit, flag = detector.DETECTORS[name]
+    fit, flag = legacy_detectors.DETECTORS[name]
     idx = np.arange(len(normal_v))
     fp = 0
     for f in range(folds):
@@ -54,7 +55,7 @@ def evaluate(name, normal_v, v2_v, bad_v, folds=6):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--detectors", default=",".join(detector.DETECTORS))
+    ap.add_argument("--detectors", default=",".join(legacy_detectors.DETECTORS))
     a = ap.parse_args()
     normal, v2, bad = load()
     nv, vv, bv = embeddings.embed(normal), embeddings.embed(v2), embeddings.embed(bad)

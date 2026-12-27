@@ -42,6 +42,11 @@ class IncidentPersist(unittest.TestCase):
         self.assertGreater(s["last_signal_at"], self.inc["last_signal_at"])
         self.assertEqual(len(s["reasons"]), 2)                  # version regression reason merged in
 
+    def test_alert_score_text_unchanged(self):
+        """Found by the golden replay (phase 28): the anomaly alert keeps "Score: n/a"."""
+        self.assertEqual(pipeline.fmt_score(None), "n/a")
+        self.assertEqual(pipeline.fmt_score(7.25), 7.25)
+
     def test_no_signal_no_write(self):
         pipeline.incident_step(self.store, 12, set(), False, log=lambda s: None)
         self.assertEqual(self.saved, [])

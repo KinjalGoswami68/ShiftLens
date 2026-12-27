@@ -1,12 +1,9 @@
 # Moved from the server's top-level detector.py in phase 28 (L1); the server imports it from here.
 """
-Per-answer detection, as pure functions with a version name, so the scorecard
-(scripts/fp_eval.py, later M10) can measure each version on the same fixtures.
-
-  m3:  centroid similarity < mean - 2.5 std (embeddings.find_threshold), OR Isolation
-       Forest outlier. The detector main.py used from M3 to M6.
-  knn: distance to the 5th-nearest baseline answer > the 99th percentile of the
-       baseline's own leave-one-out 5th-NN distances (M6 threshold; M7 builds on it).
+Per-answer detection: distance to the 5th-nearest baseline answer, compared with the 99th
+percentile of the baseline's own leave-one-out 5th-NN distances (M6 threshold), the drift
+CUSUMs (M7) and the baseline statistics they use. The old m3 detector and the 5-feature
+Isolation Forest candidate are evaluation-only and live in the server's legacy_detectors.py.
 """
 
 import numpy as np
@@ -18,26 +15,6 @@ def unit(vectors):
     v = np.asarray(vectors, dtype=np.float32)
     return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-12)
 
-
-# ---------------------------------------------------------------- m3 (old) ---
-
-def m3_fit(baseline_vectors):
-    from embeddings import build_baseline, find_threshold
-    from anomaly_detector import ShiftLensDetector
-    b = np.asarray(baseline_vectors, dtype=np.float32)
-    centroid = build_baseline(b)
-    det = ShiftLensDetector()
-    det.train(b)
-    return {"centroid": centroid, "threshold": find_threshold(b, baseline=centroid), "forest": det}
-
-
-def m3_flag(model, vector):
-    from embeddings import compute_similarity
-    sim = compute_similarity(vector, model["centroid"])
-    return bool(sim < model["threshold"] or model["forest"].predict(vector)["is_anomaly"])
-
-
-# ---------------------------------------------------------- kNN (M6, M7) ---
 
 def knn_distance(baseline_unit, vector, k=K):
     """1 - cosine similarity to the k-th nearest baseline vector."""
@@ -97,16 +74,6 @@ def knn_threshold(baseline_vectors, q=99, resamples=200, frac=0.8, seed=0, k=K):
             "interval_ratio": width / thr, "margin": width / 2 / thr, "n": n}
 
 
-def knn_fit(baseline_vectors):
-    b = unit(baseline_vectors)
-    return {"baseline": b, **knn_threshold(b)}
-
-
-def knn_flag(model, vector):
-    return knn_distance(model["baseline"], vector) > model["threshold"]
-
-
-DETECTORS = {"m3": (m3_fit, m3_flag), "knn": (knn_fit, knn_flag)}
 
 
 # ------------------------------------------------------------- M7: drift ---
@@ -182,24 +149,3 @@ def baseline_stats(baseline_vectors, baseline_texts, baseline_latencies=None):
             "refusal_rate": float(np.mean([is_refusal_or_empty(t) for t in baseline_texts])),
             "lat_mean": float(np.mean(lat)) if lat else None,
             "lat_sd": float(max(np.std(lat), 1e-6)) if lat else None}
-
-
-def features(stats, distance, text, latency=None, language_changed=False):
-    """The 5-feature vector for the Isolation Forest candidate."""
-    lat_z = 0.0 if latency is None or stats["lat_mean"] is None else (latency - stats["lat_mean"]) / stats["lat_sd"]
-    return [(distance - stats["dist_mean"]) / max(stats["dist_sd"], 1e-6),
-            (math.log(max(1, len(text or ""))) - stats["loglen_mean"]) / stats["loglen_sd"],
-            float(is_refusal_or_empty(text)), float(language_changed), lat_z]
-
-
-def if5_fit(feature_rows, seed=42):
-    """Isolation Forest on the 5 features. Offline candidate only (scikit-learn
-    costs ~118 MB; Render free has 512 MB). M10 decides whether it is kept."""
-    from sklearn.ensemble import IsolationForest
-    m = IsolationForest(contamination=0.02, n_estimators=200, random_state=seed)
-    m.fit(np.asarray(feature_rows, dtype=np.float32))
-    return m
-
-
-def if5_flag(model, feature_row):
-    return bool(model.predict(np.asarray([feature_row], dtype=np.float32))[0] == -1)

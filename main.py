@@ -663,7 +663,6 @@ def ingest(
     _require_api_key(x_api_key)
 
     prompt   = data.prompt.strip()   if data.prompt   else ""
-    response = data.response.strip() if data.response else ""
 
     if not prompt:
         raise HTTPException(

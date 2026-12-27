@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import database      # noqa: E402  (change_point only; no DB access)
 import detector      # noqa: E402
+import legacy_detectors  # noqa: E402  (evaluation-only detectors)
 import embeddings    # noqa: E402
 import incidents     # noqa: E402
 import investigation as inv  # noqa: E402
@@ -125,7 +126,7 @@ def replay(base, inc, chat, day1=False):
     stats = detector.baseline_stats(bv, [r["response"] for r in base])
     dc, rc = detector.DistanceCUSUM(stats["dist_mean"], stats["dist_sd"]), detector.RateCUSUM(stats["refusal_rate"])
     loo = detector.loo_knn_distances(bu)
-    forest = detector.if5_fit([detector.features(stats, d, r["response"]) for d, r in zip(loo, base)])
+    forest = legacy_detectors.if5_fit([legacy_detectors.features(stats, d, r["response"]) for d, r in zip(loo, base)])
     known = {f: {r[f] for r in base if r[f]} for f in ("prompt_version", "model_version")}
     window, incident, open_at, trigger, ifl, flags = deque(), None, None, None, 0, 0
     qflagged, open_reasons = 0, None
@@ -135,7 +136,7 @@ def replay(base, inc, chat, day1=False):
         r["similarity"] = 1 - d
         flags += r["is_anomaly"]
         nonans = detector.is_refusal_or_empty(r["response"])
-        ifl += detector.if5_flag(forest, detector.features(stats, d, r["response"]))
+        ifl += legacy_detectors.if5_flag(forest, legacy_detectors.features(stats, d, r["response"]))
         alarms = set()
         if dc.update(d)[0]:
             alarms.add("drift")

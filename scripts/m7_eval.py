@@ -21,6 +21,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import detector    # noqa: E402
+import legacy_detectors  # noqa: E402  (evaluation-only detectors)
 import embeddings  # noqa: E402
 
 
@@ -36,7 +37,7 @@ def run(stream, base_unit, thr, stats, forest):
             out["dist_alarms"].append(i)
         if rc.update(detector.is_refusal_or_empty(text)):
             out["refusal_alarms"].append(i)
-        out["if_flags"] += detector.if5_flag(forest, detector.features(stats, d, text))
+        out["if_flags"] += legacy_detectors.if5_flag(forest, legacy_detectors.features(stats, d, text))
     out["first_alarm"] = min(out["dist_alarms"] + out["refusal_alarms"], default=None)
     return out
 
@@ -51,7 +52,7 @@ def main():
     thr = detector.knn_threshold(vec["baseline"])["threshold"]
     stats = detector.baseline_stats(vec["baseline"], text["baseline"])
     loo = detector.loo_knn_distances(base_unit)
-    forest = detector.if5_fit([detector.features(stats, d, t) for d, t in zip(loo, text["baseline"])])
+    forest = legacy_detectors.if5_fit([legacy_detectors.features(stats, d, t) for d, t in zip(loo, text["baseline"])])
     print(f"baseline: n={len(base_unit)}, kNN threshold {thr:.3f}, distance mean {stats['dist_mean']:.3f} "
           f"sd {stats['dist_sd']:.3f}, refusal/empty rate {stats['refusal_rate']:.0%}")
     print(f"refusal/empty rate: control {np.mean([detector.is_refusal_or_empty(t) for t in text['control']]):.0%}, "
