@@ -156,17 +156,16 @@ function IncidentShot() {
   );
 }
 
-/* ---- 4. scorecard (docs/SCORECARD.md, seed 1) ---- */
+/* ---- 4. scorecard (docs/SCORECARD.md: the production pipeline, scripted scenarios, one run each) ---- */
 const CATCHES = [
-  "A prompt change, when you send prompt_version: found after 10 answers, cause named.",
-  "A model swap, when you send model_version: found after 30 answers, cause named.",
-  "The same prompt change with no version sent: found after 24 answers, cause \"unknown\".",
-  "A prompt and a model change at the same time: found after 9 answers, cause \"unknown\".",
-  "Deflecting answers creeping in slowly: found after 15 answers, cause \"unknown\".",
+  "A prompt change with prompt_version set: found at the 10-answer check.",
+  "A model swap: found at the 30-answer check.",
+  "Normal traffic and a harmless version bump: no incident.",
 ];
 const MISSES = [
-  "A shift in what users ask about: found after 4 answers, but the cause came out \"unknown\" instead of a topic shift.",
-  "A change while the bot is still learning: it learns the changed answers as usual.",
+  "A change with no version label on a bot with about a day of history: not found in 100 answers in our test. Set prompt_version.",
+  "A shift in what users ask about: found after 12 answers, but the cause came out \"unknown\" instead of a topic shift.",
+  "A change while the bot is still learning (its first 30 answers): nothing is flagged yet, so those answers can become part of what it learns as normal.",
   "Factual errors: change detection does not check facts. Spot-checks catch some, on a sample, when you send your documents.",
 ];
 
@@ -189,9 +188,7 @@ function Scorecard() {
         <ScoreList title="Misses" items={MISSES} />
       </div>
       <p className="mx-auto mt-6 mb-0 max-w-[720px] text-[15px] leading-[1.55] text-mut">
-        Tested on 8 scripted scenarios, one run each. It got 7 right: it named the cause in 2, said "unknown" in
-        the 3 where the data can't tell, and stayed quiet in the 2 runs where nothing changed. It noticed a topic
-        shift but couldn't name it.
+        Tested on scripted scenarios, one run each, through the same code the server runs.
       </p>
       <p className="mt-4 mb-0"><TextLink href={LINKS.scorecard}>Full results</TextLink></p>
     </Section>
