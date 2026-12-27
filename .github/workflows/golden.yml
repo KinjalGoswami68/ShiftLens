@@ -80,3 +80,18 @@ jobs:
           while IFS= read -r line; do echo "::notice title=Golden replay::$line"; done < compare.txt
           { echo '### Golden replay'; echo '```'; cat compare.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit $status
+
+      # Phase 28 L2: the same stream through the pipeline on Postgres and on SQLite (local mode's
+      # storage), with identical embeddings. Fails unless every result and the stored incidents,
+      # alerts and learning state are the same.
+      - name: Store parity (Postgres vs SQLite)
+        if: success() || failure()
+        run: |
+          set +e
+          python scripts/store_parity.py > parity.txt 2>&1
+          status=$?
+          set -e
+          cat parity.txt
+          grep -E "^(stream|answers|incidents|learning|verdict)" parity.txt | while IFS= read -r line; do echo "::notice title=Store parity::$line"; done
+          { echo '### Store parity (Postgres vs SQLite)'; echo '```'; cat parity.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $status

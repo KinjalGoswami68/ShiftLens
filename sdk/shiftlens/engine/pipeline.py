@@ -24,6 +24,7 @@ The store must provide (bot_id is the server's company_id):
   save_incident(bot_id, incident)                       -> id
   window_counts(bot_id)                                 -> dict (see incidents.severity_for)
 """
+import hashlib
 import time
 from datetime import datetime, timezone
 
@@ -193,16 +194,55 @@ def incident_step(store, bot_id, alarms, signal, quality_only=False, now=None, l
     return msgs, inc
 
 
+def make_meta(bot_id, request_id=None, prompt_version=None, model_version=None, status=None,
+              latency_ms=None, session_id=None):
+    """Optional metadata of one answer, cleaned (moved from main._meta in phase 28). session_id is
+    never stored: only SHA-256 of bot id + session id, so it cannot be matched across bots."""
+    clean = lambda v: (v.strip() or None) if isinstance(v, str) else v
+    session = clean(session_id)
+    status  = clean(status)
+    return {
+        "request_id"    : clean(request_id),
+        "prompt_version": clean(prompt_version),
+        "model_version" : clean(model_version),
+        "status"        : status.lower() if status else None,
+        "latency_ms"    : latency_ms,
+        "session_hash"  : hashlib.sha256(f"{bot_id}:{session}".encode()).hexdigest() if session else None,
+    }
+
+
+def prepare(prompt, response, meta, embed):
+    """Everything before storage (moved from main._ingest_core in phase 28): non-answer flag,
+    embeddings and the day-1 checks. An empty answer or a failed call (status error/timeout/failed)
+    is stored and counted (day-1 flags, incident rules), but never embedded, never compared with
+    the baseline and never part of it, and never spot-checked. Returns (failed_call, vectors);
+    fills meta in place."""
+    meta["is_nonanswer"] = is_refusal_or_empty(response)
+    failed_call = not response or (meta["status"] or "") in HARD_STATUSES
+    if failed_call:
+        prompt_vector = response_vector = None
+        meta["qa_relevance"] = None
+        meta["quality_flags"] = day1.check(prompt, response, None, meta["status"])
+    else:
+        prompt_vector, response_vector = embed([prompt, response])
+        # M14 day-1 checks: no baseline needed (both vectors are L2-normalised, so dot = cosine)
+        meta["qa_relevance"] = round(float(np.dot(prompt_vector, response_vector)), 4)
+        meta["quality_flags"] = day1.check(prompt, response, meta["qa_relevance"], meta["status"])
+    meta["source"] = "live"
+    return failed_call, (prompt_vector, response_vector)
+
+
 def fmt_score(score):
     """As main._fmt_score before phase 28: "n/a", or the client's score as sent."""
     return "n/a" if score is None else score
 
 
 def process_answer(store, bot_id, prompt, response, meta, vectors, quality_score=None,
-                   after_save=None, on_ready=None, log=print):
+                   after_save=None, on_ready=None, log=print, now=None):
     """Everything that happens to one answer inside one storage transaction. `meta` already
     has the day-1 flags; `vectors` is (prompt_vector, response_vector), or (None, None) for a
-    failed call or an empty answer. Returns a dict; `duplicate` is True for a client retry."""
+    failed call or an empty answer. Returns a dict; `duplicate` is True for a client retry.
+    `now`: the incident clock (a replay's simulated time); None means the real time, as on the server."""
     if store.output_exists(bot_id, meta["request_id"]):
         return {"duplicate": True}
     prompt_vector, response_vector = vectors
@@ -262,9 +302,9 @@ def process_answer(store, bot_id, prompt, response, meta, vectors, quality_score
             {"version_regression"} if version_trigger else set())
         signal = (is_anomaly or bool(alarms) or meta["is_nonanswer"] or (meta["status"] or "") in HARD_STATUSES
                   or bool(meta["quality_flags"]))
-        incident_msgs, incident = incident_step(store, bot_id, alarms, signal, log=log)
+        incident_msgs, incident = incident_step(store, bot_id, alarms, signal, log=log, now=now)
     elif output_id is not None and meta["quality_flags"]:
-        incident_msgs, incident = incident_step(store, bot_id, set(), True, quality_only=True, log=log)
+        incident_msgs, incident = incident_step(store, bot_id, set(), True, quality_only=True, log=log, now=now)
 
     return {"duplicate": False, "state": state, "level": level, "ready": ready, "output_id": output_id,
             "distance": distance, "similarity": similarity, "is_anomaly": is_anomaly, "drift_alert": drift_alert,

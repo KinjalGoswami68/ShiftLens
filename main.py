@@ -684,21 +684,7 @@ def _ingest_core(company, data, after_save=None):
     quality    = data.quality_score   # optional, display only
     company_id = company["id"]
     meta       = _meta(data, company_id)
-    meta["is_nonanswer"] = is_refusal_or_empty(response)
-    # Phase 25: an empty answer or a failed call (status error/timeout/failed) is stored and
-    # counted (day-1 flags, incident rules), but never embedded, never compared with the
-    # baseline and never part of it (database.accepted_rows), and never spot-checked.
-    failed_call = not response or (meta["status"] or "") in HARD_STATUSES
-    if failed_call:
-        prompt_vector = response_vector = None
-        meta["qa_relevance"] = None
-        meta["quality_flags"] = day1.check(prompt, response, None, meta["status"])
-    else:
-        prompt_vector, response_vector = embed([prompt, response])
-        # M14 day-1 checks: no baseline needed (both vectors are L2-normalised, so dot = cosine)
-        meta["qa_relevance"] = round(float(np.dot(prompt_vector, response_vector)), 4)
-        meta["quality_flags"] = day1.check(prompt, response, meta["qa_relevance"], meta["status"])
-    meta["source"] = "live"
+    failed_call, (prompt_vector, response_vector) = engine.prepare(prompt, response, meta, embed)
 
     with connection() as conn:
         r = engine.process_answer(PgStore(conn), company_id, prompt, response, meta, (prompt_vector, response_vector),
@@ -844,19 +830,9 @@ def run_detail(run_id: int, x_api_key: Optional[str] = Header(None)):
 
 
 def _meta(data, company_id):
-    """Optional metadata from the request, cleaned. session_id is never stored:
-    only SHA-256 of company id + session id, so it cannot be matched across companies."""
-    clean = lambda v: (v.strip() or None) if isinstance(v, str) else v
-    session = clean(data.session_id)
-    status  = clean(data.status)
-    return {
-        "request_id"    : clean(data.request_id),
-        "prompt_version": clean(data.prompt_version),
-        "model_version" : clean(data.model_version),
-        "status"        : status.lower() if status else None,
-        "latency_ms"    : data.latency_ms,
-        "session_hash"  : hashlib.sha256(f"{company_id}:{session}".encode()).hexdigest() if session else None,
-    }
+    """The request's optional metadata, cleaned (shiftlens.engine.pipeline.make_meta)."""
+    return engine.make_meta(company_id, data.request_id, data.prompt_version, data.model_version,
+                            data.status, data.latency_ms, data.session_id)
 
 
 # ---------------------------------------------------------------------------
