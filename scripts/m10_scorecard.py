@@ -175,6 +175,11 @@ def replay(base, inc, chat, day1=False):
               "quality_flagged": qflagged, "open_reasons": open_reasons}
     if open_at is None:
         return result
+    return note(result, base, inc, open_at, trigger, chat)
+
+
+def note(result, base, inc, open_at, trigger, chat):
+    """The investigation note for an incident that opened at inc[open_at] (both modes)."""
     allrows = base + inc
     if trigger:
         start = trigger["first_seen"]
@@ -197,6 +202,54 @@ def replay(base, inc, chat, day1=False):
                   examples=report["example_ids"], examples_ok=sum(e in changed_ids for e in report["example_ids"]),
                   dropped=(report.get("dropped") or {}), trigger="version regression" if trigger else "incident")
     return result
+
+
+def replay_pipeline(base, inc, prompt_vec, chat):
+    """The same rows through the production pipeline (shiftlens.engine.pipeline) on an in-memory
+    SQLite store whose clock follows the rows' timestamps: learning, the frozen anchor, the rolling
+    baseline, drift, the version check, the day-1 checks and the incident rules as /ingest runs
+    them. Readiness uses production's default (LEARNING_MIN_HOURS, 2 clock hours)."""
+    from shiftlens.engine import pipeline
+    from shiftlens.engine.sqlite_store import SqliteStore
+    clock = {"t": base[0]["ts"]}
+    store = SqliteStore(":memory:", clock=lambda: clock["t"], log=lambda *a: None)
+    bot = store.create_bot("scorecard")
+    pipeline._cache.clear()
+
+    def feed(r):
+        clock["t"] = r["ts"]
+        meta = pipeline.make_meta(bot, r["request_id"], r["prompt_version"], r["model_version"], r["status"])
+        meta["timestamp"] = r["ts"]
+        pipeline.prepare(r["prompt"], r["response"], meta, lambda texts: [prompt_vec[r["prompt"]], r["response_embedding"]])
+        vectors = (prompt_vec[r["prompt"]], r["response_embedding"])
+        with store.transaction():
+            out = pipeline.process_answer(store, bot, r["prompt"], r["response"], meta, vectors,
+                                          log=lambda *a: None, now=r["ts"])
+        r["is_anomaly"], r["qf"] = int(out["is_anomaly"]), meta["quality_flags"]
+        return out
+    base_opened = []
+    for i, r in enumerate(base):
+        out = feed(r)
+        if "open" in out["incident_msgs"]:
+            base_opened.append(i + 1)
+    ready_at = store.get_learning(bot)["ready_at"]
+    open_at = trigger = open_reasons = None
+    flags = 0
+    for i, r in enumerate(inc):
+        out = feed(r)
+        flags += out["is_anomaly"]
+        if open_at is None and "open" in out["incident_msgs"]:
+            open_at, trigger, open_reasons = i, out["version_trigger"], list(out["incident"]["reasons"])
+    lr = store.get_learning(bot)
+    store.close()
+    pipeline._cache.clear()
+    result = {"opened": open_at is not None, "detect_at": None if open_at is None else open_at + 1, "flags": flags,
+              "threshold": lr["threshold"], "state": lr["state"], "open_reasons": open_reasons,
+              "ready_at_answer": next((k + 1 for k, r in enumerate(base) if ready_at and r["ts"] >= ready_at), None),
+              "baseline_incidents": base_opened}
+    if open_at is None:
+        return result
+    return note(result, base, inc, open_at, trigger, chat)
 
 
 def learning_change(pools, emb, meta, chat, change_at=20, step_min=5):
@@ -248,6 +301,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--llm", action="store_true")
     ap.add_argument("--seeds", default="1")   # one seed generated (decided 2026-11-11)
+    ap.add_argument("--pipeline", action="store_true",
+                    help="replay through the production pipeline too and print both side by side (docs not written)")
     a = ap.parse_args()
     chat = None
     if a.llm:
@@ -267,6 +322,26 @@ def main():
             results.pop(seed)
             continue
         emb = {p: embeddings.embed([r["response"] for r in rows]) for p, rows in pools.items()}
+        if a.pipeline:
+            prompts = sorted({r["prompt"] for rows in pools.values() for r in rows})
+            prompt_vec = dict(zip(prompts, embeddings.embed(prompts)))
+            print(f"seed {seed}: scenario | old loop: opened, at, cause, right | pipeline: opened, at, cause, right, "
+                  f"ready at, threshold, incidents during the 300 normal answers")
+            right = {"loop": 0, "pipeline": 0}
+            for name, expected, _ in SCENARIOS:
+                base, inc = build(name, pools, emb)
+                old = replay(base, inc, chat)
+                old["correct"] = correct(name, expected, old)
+                base, inc = build(name, pools, emb)
+                new = replay_pipeline(base, inc, prompt_vec, chat)
+                new["correct"] = correct(name, expected, new)
+                right["loop"] += old["correct"]; right["pipeline"] += new["correct"]
+                print(f"  {name:14s} | {old['opened']!s:5} {str(old['detect_at']):>4} {str(old.get('cause')):14} {old['correct']!s:5}"
+                      f" | {new['opened']!s:5} {str(new['detect_at']):>4} {str(new.get('cause')):14} {new['correct']!s:5}"
+                      f" ready@{new['ready_at_answer']} thr {new['threshold']} base-incidents {new['baseline_incidents']}"
+                      f"{'' if not new.get('open_reasons') else ' reasons ' + '; '.join(new['open_reasons'])}", flush=True)
+            print(f"  causes right: old loop {right['loop']} of {len(SCENARIOS)}, pipeline {right['pipeline']} of {len(SCENARIOS)}")
+            continue
         for name, expected, _ in SCENARIOS:
             base, inc = build(name, pools, emb)
             r = replay(base, inc, chat)
@@ -279,6 +354,8 @@ def main():
             print(f"seed {seed} change during learning meta={r['meta']}: ready at answer {r['ready_at']}, "
                   f"anchor {r['anchor_changed']}/{r['anchor']} post-change, opened={r['opened']} "
                   f"at={r['detect_at']} cause={r.get('cause')}", flush=True)
+    if a.pipeline:
+        return 0
     if not results:
         return 1
     write(results, a.llm)
