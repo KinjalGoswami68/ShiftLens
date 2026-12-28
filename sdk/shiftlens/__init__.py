@@ -32,12 +32,13 @@ CONTEXT_MAX = 8000        # characters of context sent per answer
 _cfg = {"api_key": os.environ.get("SHIFTLENS_API_KEY") or os.environ.get("SENTINELAI_API_KEY"),
         "url": os.environ.get("SHIFTLENS_URL") or os.environ.get("SENTINELAI_URL") or "https://sentinelai-qqph.onrender.com",
         "timeout": 60, "retry_after": 10,   # covers a ~60-90 s cold start of a sleeping free server
-        "prompt_version": None}             # set by auto(prompt_version=...) or SHIFTLENS_PROMPT_VERSION
+        "prompt_version": None,             # set by auto(prompt_version=...) or SHIFTLENS_PROMPT_VERSION
+        "mode": (os.environ.get("SHIFTLENS_MODE") or "hosted").strip().lower()}   # "hosted" or "local"
 VERSION_MAX = 128                           # the server's limit for prompt_version
 _q = queue.Queue(maxsize=MAX_QUEUE)
 _ready = threading.Event()                   # set once a key is known
 _lock = threading.Lock()
-_state = {"inited": False, "worker": None, "registering": False, "dropped": 0, "patched": []}
+_state = {"inited": False, "worker": None, "registering": False, "dropped": 0, "patched": [], "local": None}
 
 
 # ---- setup -------------------------------------------------------------------------------
@@ -104,10 +105,34 @@ def _register(name):
         wait = min(300, wait * 2)
 
 
-def init(api_key=None, url=None, timeout=None, name=None, register=True):
-    """Configure the client. With no key anywhere (argument, SHIFTLENS_API_KEY, ~/.shiftlens),
-    registers a bot in the background on first use. Returns at once."""
+def _start_local(name):
+    """Local mode: no registration, no key, nothing sent to ShiftLens's servers. Answers go to
+    <SHIFTLENS_HOME or ~/.shiftlens>/<bot>.sqlite and detection runs on this machine."""
+    from . import local
+    try:
+        _state["local"] = local.Local(name or _default_name())
+        _state["local"].start()
+    except Exception as e:      # never break the app: answers are dropped (and counted) instead
+        print(f"ShiftLens: local mode could not start ({type(e).__name__}: {e}).", file=sys.stderr, flush=True)
+        _state["local"] = None
+    _ready.set()
+
+
+def init(api_key=None, url=None, timeout=None, name=None, register=True, mode=None):
+    """Configure the client. Hosted mode (default): with no key anywhere (argument,
+    SHIFTLENS_API_KEY, ~/.shiftlens), registers a bot in the background on first use.
+    mode="local" (or SHIFTLENS_MODE=local): keeps everything on this machine. Returns at once."""
     with _lock:
+        if mode:
+            _cfg["mode"] = str(mode).strip().lower()
+        if _cfg["mode"] == "local":
+            if _state["local"] is None:
+                _start_local(name)
+            if _state["worker"] is None:
+                _state["worker"] = threading.Thread(target=_work, daemon=True)
+                _state["worker"].start()
+            _state["inited"] = True
+            return
         _cfg.update({k: v for k, v in (("api_key", api_key), ("url", url), ("timeout", timeout)) if v})
         if not _cfg["api_key"]:
             _cfg["api_key"] = _saved_key(_cfg["url"])
@@ -146,7 +171,14 @@ def _work():
         payload = _q.get()
         try:
             _ready.wait()
-            _post(payload)
+            if _cfg["mode"] == "local":
+                if _state["local"] is not None:
+                    payload.pop("context", None)        # local mode has no spot-checks yet: never stored
+                    _state["local"].put(payload)
+                else:
+                    _state["dropped"] += 1
+            else:
+                _post(payload)
         except Exception:
             pass
         finally:
@@ -193,7 +225,11 @@ def flush(timeout=60):
 
 
 def stats():
-    return {"queued": _q.unfinished_tasks, "dropped": _state["dropped"], "has_key": _ready.is_set(), "patched": list(_state["patched"])}
+    out = {"queued": _q.unfinished_tasks, "dropped": _state["dropped"], "has_key": _ready.is_set(),
+           "patched": list(_state["patched"]), "mode": _cfg["mode"]}
+    if _state["local"] is not None:
+        out.update(local_file=str(_state["local"].path), local_pending=_state["local"].pending())
+    return out
 
 
 def _post_batch(req, retry_wait=10):
@@ -215,6 +251,8 @@ def import_history(pairs, batch=100):
     The server takes 300 a day per bot. Returns {"accepted", "skipped", "batches", "stopped"}."""
     if not _state["inited"]:
         init()
+    if _cfg["mode"] == "local":
+        return {"accepted": 0, "skipped": len(pairs), "batches": 0, "stopped": "not available in local mode yet"}
     if not _ready.wait(180):
         return {"accepted": 0, "skipped": len(pairs), "batches": 0, "stopped": "no API key yet"}
     rows = []
@@ -396,7 +434,7 @@ def _wrap_async(orig):
     return create
 
 
-def auto(prompt_version=None, **init_kwargs):
+def auto(prompt_version=None, mode=None, **init_kwargs):
     """Track every chat completion of the OpenAI and Groq Python clients (sync, async,
     streaming). Libraries that are not installed are skipped. Returns what was patched.
     prompt_version: name of your current prompt ("v1"); change it when you change the prompt.
@@ -404,7 +442,7 @@ def auto(prompt_version=None, **init_kwargs):
     import importlib
     if prompt_version is not None:
         _cfg["prompt_version"] = _clean_version(prompt_version)
-    init(**init_kwargs)
+    init(mode=mode, **init_kwargs)
     for lib in ("openai", "groq"):
         try:
             mod = importlib.import_module(f"{lib}.resources.chat.completions")

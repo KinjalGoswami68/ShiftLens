@@ -65,38 +65,39 @@ class Migrations(TempDir):
         s = SqliteStore(self.path, log=quiet); s.close()
         self.assertEqual(self.versions(self.path), [m[0] for m in sqlite_store.LOCAL_MIGRATIONS])
         s = SqliteStore(self.path, log=quiet); s.close()            # reopening applies nothing
-        self.assertEqual(self.versions(self.path), [1])
+        self.assertEqual(self.versions(self.path), [m[0] for m in sqlite_store.LOCAL_MIGRATIONS])
         self.assertEqual([f for f in os.listdir(self.dir) if ".backup-" in f], [])
 
     def test_upgrade_backs_up_first_and_keeps_data(self):
         s = SqliteStore(self.path, log=quiet)
         bot = s.create_bot("kept"); s.close()
-        extra = (2, "test: a new column", ["ALTER TABLE bots ADD COLUMN note TEXT"])
+        extra = (len(sqlite_store.LOCAL_MIGRATIONS) + 1, "test: a new column", ["ALTER TABLE bots ADD COLUMN note TEXT"])
         logs = []
         with mock.patch.object(sqlite_store, "LOCAL_MIGRATIONS", sqlite_store.LOCAL_MIGRATIONS + [extra]):
             s = SqliteStore(self.path, log=logs.append)
             self.assertEqual(s.conn.execute("SELECT name FROM bots WHERE id = ?", (bot,)).fetchone()[0], "kept")
             s.conn.execute("SELECT note FROM bots").fetchall()
             s.close()
-        backups = [f for f in os.listdir(self.dir) if ".backup-v1-" in f]
+        last = len(sqlite_store.LOCAL_MIGRATIONS)
+        backups = [f for f in os.listdir(self.dir) if f".backup-v{last}-" in f]
         self.assertEqual(len(backups), 1, os.listdir(self.dir))
         self.assertIn("backed up", logs[0])
         old = sqlite3.connect(os.path.join(self.dir, backups[0]))
-        self.assertEqual(old.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], 1)
+        self.assertEqual(old.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], last)
         self.assertEqual(old.execute("SELECT name FROM bots").fetchone()[0], "kept")
         old.close()
-        self.assertEqual(self.versions(self.path), [1, 2])
+        self.assertEqual(self.versions(self.path), list(range(1, last + 2)))
 
     def test_failing_migration_changes_nothing(self):
         SqliteStore(self.path, log=quiet).close()
-        bad = (2, "test: fails halfway", ["CREATE TABLE half_done (x INTEGER)", "THIS IS NOT SQL"])
+        bad = (len(sqlite_store.LOCAL_MIGRATIONS) + 1, "test: fails halfway", ["CREATE TABLE half_done (x INTEGER)", "THIS IS NOT SQL"])
         with mock.patch.object(sqlite_store, "LOCAL_MIGRATIONS", sqlite_store.LOCAL_MIGRATIONS + [bad]):
             with self.assertRaises(sqlite3.Error):
                 SqliteStore(self.path, log=quiet)
         c = sqlite3.connect(self.path)
         self.assertIsNone(c.execute("SELECT name FROM sqlite_master WHERE name = 'half_done'").fetchone())
         c.close()
-        self.assertEqual(self.versions(self.path), [1])
+        self.assertEqual(self.versions(self.path), [m[0] for m in sqlite_store.LOCAL_MIGRATIONS])
 
     def test_migrations_are_append_only_and_numbered(self):
         nums = [m[0] for m in sqlite_store.LOCAL_MIGRATIONS]
@@ -219,6 +220,20 @@ class NoNetwork(unittest.TestCase):
         mods = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
         mods |= {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
         self.assertEqual(mods - {"json", "os", "shutil", "sqlite3", "contextlib", "datetime", "numpy"}, set())
+
+    def test_queueing_needs_no_numpy(self):
+        """The SDK queues answers into the local file without numpy installed."""
+        import subprocess
+        code = ("import sys, builtins; real = builtins.__import__\n"
+                "def block(n, *a, **k):\n"
+                "    if n.split('.')[0] == 'numpy': raise ImportError('numpy blocked')\n"
+                "    return real(n, *a, **k)\n"
+                "builtins.__import__ = block\n"
+                f"sys.path.insert(0, {str(ROOT / 'sdk')!r})\n"
+                "from shiftlens.engine.sqlite_store import SqliteStore\n"
+                "s = SqliteStore(':memory:', log=lambda *a: None); print(s.create_bot('x'))\n")
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr); self.assertEqual(out.stdout.strip(), "1")
 
 
 if __name__ == "__main__":

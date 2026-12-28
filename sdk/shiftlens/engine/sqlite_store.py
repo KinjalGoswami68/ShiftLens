@@ -27,8 +27,6 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
-import numpy as np
-
 HARD_STATUSES = ("error", "timeout", "failed", "failure")
 VERSION_FIELDS = ("prompt_version", "model_version")
 _INC_COLS = ("id", "company_id", "status", "severity", "opened_at", "last_signal_at", "closed_at",
@@ -108,6 +106,21 @@ LOCAL_MIGRATIONS = [
                written_by  TEXT,
                report      TEXT)""",
     ]),
+    (2, "local mode: answer queue, single-runner lock, settings", [
+        """CREATE TABLE inbox (
+               id         INTEGER PRIMARY KEY,
+               created_at TEXT    NOT NULL,
+               payload    TEXT    NOT NULL,           -- the answer as the SDK sends it (JSON)
+               done_at    TEXT)""",
+        "CREATE INDEX inbox_pending_idx ON inbox (done_at, id)",
+        """CREATE TABLE runner_lock (
+               id         INTEGER PRIMARY KEY CHECK (id = 1),
+               owner      TEXT    NOT NULL,           -- host:pid:random of the process running detection
+               expires_at TEXT    NOT NULL)""",
+        """CREATE TABLE settings (
+               key   TEXT PRIMARY KEY,
+               value TEXT NOT NULL)""",
+    ]),
 ]
 
 
@@ -121,32 +134,43 @@ def parse(s):
 
 
 def vec_to_blob(v):
-    return None if v is None else np.asarray(v, dtype=np.float32).tobytes()
+    if v is None:
+        return None
+    import numpy as np                 # only where vectors are used: the SDK queues answers without numpy
+    return np.asarray(v, dtype=np.float32).tobytes()
 
 
 def blob_to_list(b):
-    return None if b is None else np.frombuffer(b, dtype=np.float32).tolist()
+    if b is None:
+        return None
+    import numpy as np
+    return np.frombuffer(b, dtype=np.float32).tolist()
 
 
 def migrate(conn, path=None, log=print):
-    """Apply pending LOCAL_MIGRATIONS in order; back the file up first if it has data."""
+    """Apply pending LOCAL_MIGRATIONS in order; back the file up first if it already has data.
+    Safe when several processes open the same new file at once: each migration takes the file's
+    write lock (BEGIN IMMEDIATE) and re-checks whether another process applied it meanwhile."""
     conn.execute("""CREATE TABLE IF NOT EXISTS schema_migrations (
                         version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)""")
-    done = {r[0] for r in conn.execute("SELECT version FROM schema_migrations")}
-    pending = [m for m in LOCAL_MIGRATIONS if m[0] not in done]
-    if not pending:
-        return []
-    if path and done and os.path.exists(path):
+    before = {r[0] for r in conn.execute("SELECT version FROM schema_migrations")}
+    if path and before and any(m[0] not in before for m in LOCAL_MIGRATIONS) and os.path.exists(path):
+        # an upgrade of a file that already has data: copy it first (outside any lock; if two
+        # processes upgrade at once, both copies are complete files)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        copy = f"{path}.backup-v{max(done)}-{stamp}"
+        copy = f"{path}.backup-v{max(before)}-{stamp}"
         dst = sqlite3.connect(copy)
         conn.backup(dst)
         dst.close()
         log(f"ShiftLens: backed up {os.path.basename(path)} to {os.path.basename(copy)} before upgrading it")
     applied = []
-    for version, name, statements in pending:
+    for version, name, statements in LOCAL_MIGRATIONS:
         conn.execute("BEGIN IMMEDIATE")
         try:
+            done = {r[0] for r in conn.execute("SELECT version FROM schema_migrations")}
+            if version in done:            # another process applied it meanwhile
+                conn.execute("COMMIT")
+                continue
             for sql in statements:
                 conn.execute(sql)
             conn.execute("INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
@@ -167,11 +191,27 @@ class SqliteStore:
         self.path = path
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.conn = sqlite3.connect(path, timeout=5, isolation_level=None, check_same_thread=False)
+        self.conn.execute("PRAGMA busy_timeout = 5000")
         self.conn.execute("PRAGMA foreign_keys = ON")
         if path != ":memory:":
-            self.conn.execute("PRAGMA journal_mode = WAL")
-        self.conn.execute("PRAGMA busy_timeout = 5000")
+            self._wal()
         migrate(self.conn, None if path == ":memory:" else path, log=log)
+
+    def _wal(self, tries=50):
+        """WAL journal (persistent in the file). Switching needs the file to itself and does not
+        wait on the busy timeout, so a process that opens a new file while another one is setting
+        it up retries for up to ~10 s."""
+        import time
+        for k in range(tries):
+            try:
+                if self.conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal":
+                    return
+                self.conn.execute("PRAGMA journal_mode = WAL")
+                return
+            except sqlite3.OperationalError as e:
+                if "locked" not in str(e) or k == tries - 1:
+                    raise
+                time.sleep(0.2)
 
     def close(self):
         self.conn.close()
