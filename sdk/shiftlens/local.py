@@ -47,7 +47,9 @@ SEND_BATCH = 5                     # messages per loop turn (each can take up to
 RETRY_S = (30, 120, 600, 1800, 3600)   # wait after the 1st, 2nd, ... failed try; then hourly
 GIVE_UP_TRIES = 8
 GIVE_UP_H = 24
-LATE_S = 600                       # sent more than 10 min after it was due: the message says so
+LATE_S = 600
+DEPS_MESSAGE = ('ShiftLens: local mode needs a few more packages. Install them with: pip install "shiftlens[local]", '
+                "then run: shiftlens local setup. Answers are kept in the queue until then.")                       # sent more than 10 min after it was due: the message says so
 
 
 def home():
@@ -179,9 +181,7 @@ class Local:
             from .engine import pipeline
         except ImportError:
             self.blocked = "deps"
-            self._say_once("deps", 'ShiftLens: local mode needs a few more packages. Install them with: '
-                                   'pip install "shiftlens[local]", then run: shiftlens local setup. '
-                                   "Answers are kept in the queue until then.")
+            self._say_once("deps", DEPS_MESSAGE)
             return 0
         if self.embed is None:
             from .engine.embed_local import Embedder
@@ -204,6 +204,10 @@ class Local:
                     if isinstance(e, ModelMissing):
                         self.blocked = "model"
                         self._say_once("model", f"ShiftLens: {e}. Answers are kept in the queue until then.")
+                        return handled
+                    if isinstance(e, ImportError):      # numpy is there but the model's libraries are not
+                        self.blocked = "deps"
+                        self._say_once("deps", DEPS_MESSAGE)
                         return handled
                     raise
             with self.store.transaction():

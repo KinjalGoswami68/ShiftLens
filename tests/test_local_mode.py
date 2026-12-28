@@ -83,6 +83,18 @@ class QueueAndProcess(Home):
         self.assertEqual(L.store.conn.execute("SELECT response_embedding, quality_flags FROM outputs").fetchone(),
                          (None, '["error"]'))
 
+    def test_missing_model_library_says_what_to_install(self):
+        logs = []
+
+        def no_library(texts):
+            raise ModuleNotFoundError("No module named 'fastembed'")
+        L = self.local.Local("bot", embed=no_library, clock=Clock(), log=logs.append)
+        L.put({"prompt": "q?", "response": "a.", "request_id": "x"})
+        self.assertEqual(L.process_pending(), 0)
+        self.assertEqual(L.blocked, "deps")
+        self.assertEqual(L.pending(), 1)
+        self.assertIn('pip install "shiftlens[local]"', logs[0])
+
     def test_incident_reaches_the_callback(self):
         clock, seen = Clock(), []
         L = self.local.Local("bot", embed=fake_embed, clock=clock, log=lambda *a: None,

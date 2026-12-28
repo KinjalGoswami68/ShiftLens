@@ -47,7 +47,14 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Unit tests and isolation tests
-        run: python -m unittest discover -s tests -t . -v 2>&1 | tail -n 60; exit ${PIPESTATUS[0]}
+        # failing test names also become annotations, readable on the run page without the log
+        run: |
+          mkdir -p test-results
+          python -m unittest discover -s tests -t . -v > test-results/unittest.txt 2>&1; st=$?
+          tail -n 60 test-results/unittest.txt
+          grep -E "^(FAIL|ERROR): " test-results/unittest.txt | sed 's/^/::error title=Failed test::/' || true
+          grep -E -A 12 "^(FAIL|ERROR): " test-results/unittest.txt | grep -E "Error|assert" | head -n 20 | sed 's/^/::error title=Failure detail::/' || true
+          exit $st
 
       - name: Isolation result table
         if: always()
