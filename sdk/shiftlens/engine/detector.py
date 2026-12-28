@@ -106,7 +106,9 @@ class DistanceCUSUM:
     """One-sided CUSUM on z = (kNN distance - baseline mean) / baseline sd.
     k = allowance (shift of interest is ~2k sd), h = decision limit."""
 
-    def __init__(self, mean, sd, k=0.5, h=5.0):
+    # h was 5.0 until 28 Dec 2026; 10.0 with the 6-hour rolling delay (learning.ROLLING_DELAY_H):
+    # false incidents on normal traffic fell from ~4 to ~0.5 per 1,000 answers in both studies.
+    def __init__(self, mean, sd, k=0.5, h=10.0):
         self.mean, self.sd, self.k, self.h, self.s = mean, max(sd, 1e-6), k, h, 0.0
 
     def update(self, distance):

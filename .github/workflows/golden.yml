@@ -73,7 +73,7 @@ jobs:
       - name: Compare
         run: |
           set +e
-          python scripts/golden_replay.py --compare before.json after.json > compare.txt 2>&1
+          python scripts/golden_replay.py --compare before.json after.json --base-sha "$(git -C base rev-parse HEAD)" > compare.txt 2>&1
           status=$?
           set -e
           cat compare.txt

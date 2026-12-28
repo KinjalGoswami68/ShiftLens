@@ -97,12 +97,36 @@ def run(out_path, code=ROOT):
         print(f"scratch schema {SCHEMA} dropped")
 
 
-def compare(a, b):
+def accepted(base_sha):
+    """An intended change of results: scripts/golden_accept.json names the exact base commit it
+    was accepted against, and why. It applies to that comparison only."""
+    f = ROOT / "scripts" / "golden_accept.json"
+    if not base_sha or not f.exists():
+        return None
+    for e in json.loads(f.read_text(encoding="utf-8")).get("accepted", []):
+        if e.get("base") == base_sha:
+            return e.get("reason") or "accepted"
+    return None
+
+
+def compare(a, b, base_sha=None):
     A, B = (json.loads(Path(p).read_text(encoding="utf-8")) for p in (a, b))
     resends = (A.get("retries_after_503", 0), B.get("retries_after_503", 0))
     diffs = [(i, x, y) for i, (x, y) in enumerate(zip(A["answers"], B["answers"])) if x != y]
-    for i, x, y in diffs[:10]:
-        print(f"answer {i}: {x}\n       -> {y}")
+    if diffs:
+        fields = {}
+        for i, x, y in diffs:
+            for k in x:
+                if x.get(k) != y.get(k):
+                    fields[k] = fields.get(k, 0) + 1
+        print("differences by field: " + ", ".join(f"{k} {n}" for k, n in sorted(fields.items())))
+        flagged = lambda D: [r["request_id"] for r in D["answers"] if r.get("is_anomaly")]
+        print(f"flagged answers before {flagged(A)}; after {flagged(B)}")
+        print(f"incidents before {A['incidents']}; after {B['incidents']}")
+        print(f"alerts before {[x[0] for x in A['alerts']]}; after {[x[0] for x in B['alerts']]}")
+        print(f"learning before {A['learning']}; after {B['learning']}")
+    for i, x, y in diffs[:40]:
+        print(f"answer {i + 1}: {x}\n       -> {y}")
     same = {k: A[k] == B[k] for k in ("incidents", "alerts", "messages", "investigations_scheduled", "learning")}
     print(f"answers: {len(A['answers'])} vs {len(B['answers'])}, differing: {len(diffs)}; " + ", ".join(f"{k} same: {v}" for k, v in same.items()))
     print(f"resends after a 503: before {resends[0]}, after {resends[1]}")
@@ -116,8 +140,17 @@ def compare(a, b):
     print(f"incidents before: {len(A['incidents'])} {opened(A)}; after: {len(B['incidents'])} {opened(B)}")
     ok = (not diffs and all(same.values()) and len(A["answers"]) == len(B["answers"]) and resends == (0, 0)
           and all(r["http"] == 200 for r in A["answers"] + B["answers"]))
-    print("verdict:", "match" if ok else "no match")
-    return ok
+    if ok:
+        print("verdict: match")
+        return True
+    why = accepted(base_sha)
+    strict_ok = len(A["answers"]) == len(B["answers"]) and resends == (0, 0) and \
+        all(r["http"] == 200 for r in A["answers"] + B["answers"])
+    if why and strict_ok:
+        print(f"verdict: differs, accepted on purpose against {base_sha[:7]} ({why})")
+        return True
+    print("verdict: no match")
+    return False
 
 
 if __name__ == "__main__":
@@ -125,7 +158,8 @@ if __name__ == "__main__":
     ap.add_argument("--out")
     ap.add_argument("--compare", nargs=2)
     ap.add_argument("--code", default=str(ROOT), help="the checkout whose main.py is replayed")
+    ap.add_argument("--base-sha", default=None, help="the base commit (to look up an accepted change)")
     args = ap.parse_args()
     if args.compare:
-        sys.exit(0 if compare(*args.compare) else 1)
+        sys.exit(0 if compare(*args.compare, base_sha=args.base_sha) else 1)
     run(args.out, args.code)
