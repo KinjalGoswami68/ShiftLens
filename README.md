@@ -50,7 +50,7 @@ context=docs)`.
 changes the prompt. Once the bot is ready, ShiftLens compares the first 10 answers on the new version with the
 answers before it (again after 30), and if they differ the incident says the likely cause is a
 prompt change. If you don't set it, or forget to change it with the prompt, a prompt change is
-only found by the slower drift detection (in the scorecard: 24 answers instead of 10) and the
+only found by the slower drift detection (in the scorecard: after 14 to 55 answers instead of within 10) and the
 cause says "unknown". The model name is sent as `model_version` by itself, so model changes are
 checked the same way without extra code. `SHIFTLENS_PROMPT_VERSION` in the environment does the
 same as the argument (the argument wins). It never slows or breaks the bot. No client? It's one HTTP
@@ -97,10 +97,13 @@ The detector needs a baseline, but some problems don't:
 
 ## Scorecard
 
-8 scripted scenarios replayed through the production code (300 normal answers, then 100
-changed ones): **cause named right 7 of 8, 0 false incidents on normal traffic, a prompt change
-caught after 10 answers**. The miss: a topic shift was caught after 4 answers but the note said
-"unknown". One seed, so read these as single runs, not rates.
+8 scripted scenarios through the same pipeline the server runs, for 3 test bots, each with about
+1 and about 7 days of history (300 normal answers, then 100 changed ones; one run each, so read
+them as single examples, not rates). A prompt change with `prompt_version` set was found within 10
+answers in all 6 runs, a model swap at the 30-answer check in all 6, and a change without a version
+label after 14 to 55 answers. The misses: a topic shift is found but called "unknown", and false
+alarms: in 360 test runs on normal traffic, about 1 in 7 raised a false incident (the rules were
+changed on 28 Dec 2026 after two studies; about half before).
 Full table, including what didn't work: [docs/SCORECARD.md](docs/SCORECARD.md).
 
 Day-1 checks on the same fixtures: fluent off-topic answers (questions paired with the wrong

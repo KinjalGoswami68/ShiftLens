@@ -10,7 +10,8 @@ degraded "generic assistant that deflects" prompt).
 1. **Per answer**: distance to the 5th-nearest baseline answer above the company's threshold
    (99th percentile of the baseline's own kNN distances). Moved here from the centroid in M6.
 2. **Distance CUSUM** (system-computed, replaces the client's `quality_score` CUSUM):
-   z = (kNN distance - baseline mean) / baseline sd; one-sided CUSUM, k = 0.5, alarm at h = 5,
+   z = (kNN distance - baseline mean) / baseline sd; one-sided CUSUM, k = 0.5, alarm at h = 10
+   (h = 5 until 28 Dec 2026; raised after docs/FALSE_ALARM_STUDY.md),
    reset after an alarm.
 3. **Refusal/empty CUSUM**: Bernoulli CUSUM against the company's own rate p0 (floored at 2%),
    alarm for a rise to max(3 p0, p0 + 0.15), h = 4. A non-answer = empty, an explicit refusal
@@ -41,6 +42,9 @@ Refusal/empty rate: control 0%, regression 90%.
 
 **PASS**: control gives 0 alarms; the regression is detected (refusal CUSUM after 2 answers,
 distance CUSUM after 24); in the mixed stream no alarm comes before the switch.
+
+_Note (27 Dec 2026): measured with the M7 evaluation loop (`scripts/m7_eval.py`), which learns from the whole baseline at once. The production pipeline's numbers, which depend on how much history a bot has, are in `docs/SCORECARD.md`._
+
 
 Observations:
 - Not one regression answer is flagged on its own: the degraded answers are short, on-topic and

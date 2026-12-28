@@ -45,7 +45,8 @@ cannot exceed it, which made the first version look stable precisely when data w
   learning is learned as normal. In the local fixture run the company became ready at n=78 with
   18 of the v2 upsell answers in its anchor; the version check still caught v2 at 30 answers.
 - On becoming ready: those rows are frozen as the anchor (`companies.anchor_ids`, never changed).
-- After ready: anchor + the latest 500 accepted answers older than 24 h, not refreshed while an
+- After ready: anchor + the latest 500 accepted answers older than 6 h (24 h until 28 Dec 2026,
+  see docs/FALSE_ALARM_STUDY.md), not refreshed while an
   investigation from the last 2 h exists (stand-in for M8's open incident).
 - Rebuilt from stored vectors every 10 answers while not ready, every 100 answers or 1 h once
   ready; at most 300 rows are assessed (cost grows with rows squared on Render's 0.1 CPU).

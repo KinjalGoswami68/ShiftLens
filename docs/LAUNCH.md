@@ -1,6 +1,8 @@
 # Launch posts
 
-Drafts in my voice. Every number here is from the repo (docs/SCORECARD.md,
+Drafts in my voice. (28 Dec 2026: the scorecard numbers below are from the production pipeline
+with the rules changed that day; the earlier "7 of 8, 0 false incidents" numbers were withdrawn, see docs/SCORECARD.md.)
+Every number here is from the repo (docs/SCORECARD.md,
 docs/embeddings_eval.md, docs/detection_scorecard.md, git history). Links use the new name
 (ShiftLens); they work once the GitHub repo is renamed. X: @getshiftlens.
 
@@ -29,8 +31,8 @@ the part i like most: on a test where the bot started refusing (0% to 90% refusa
 said the cause was "unknown", confidence 0.30. it didn't invent a reason. the refusals were
 real, the cause wasn't in the data, and it said so.
 
-scorecard on 8 scripted scenarios: cause right 7 of 8, 0 false incidents on normal traffic. the
-miss: a topic shift got caught but labelled "unknown". one seed, so these are single runs.
+scorecard through the production pipeline, 3 test bots with about 1 and about 7 days of history: a prompt change with prompt_version set found within 10 answers every time, a model swap at the 30-answer check every time, a change without a version label after 14 to 55 answers. the misses: a topic shift got caught but labelled "unknown", and false alarms: about 1 in 7
+test runs on normal traffic. single runs, not rates.
 
 everything runs on free tiers. render, supabase, groq, cloudflare pages. ₹0.
 
@@ -73,9 +75,8 @@ and it can lower its confidence but never raise it. on a refusal spike it said "
 0.30" instead of making up a cause. that's the behaviour i wanted.
 
 7/
-scorecard, 8 scripted scenarios: cause right 7 of 8, 0 false incidents on normal traffic,
-prompt change caught after 10 answers. miss: topic shift caught but called "unknown". one
-seed, so small numbers.
+scorecard through the production pipeline, 3 test bots with about 1 and about 7 days of history: a prompt change with prompt_version set found within 10 answers every time, a model swap at the 30-answer check every time, a change without a version label after 14 to 55 answers. misses: topic shift called "unknown", and false alarms in about 1 in 7 test runs on normal traffic.
+small numbers.
 
 8/
 demo (fictional support bot, real fixture traffic): https://shiftlens.pages.dev/app/demo/
@@ -110,9 +111,9 @@ changes.
 - found a bug where incidents closed 30 min after the first signal even if signals kept
   coming. caught it live on the demo.
 
-**numbers (honest version):** 8 scripted scenarios, cause right 7 of 8, 0 false incidents on
-normal traffic. the miss was a topic shift it caught but labelled "unknown". one seed of
-generated data, so it needs real traffic next.
+**numbers (honest version):** scorecard through the production pipeline, 3 test bots with about 1 and about 7 days of history: a prompt change with prompt_version set found within 10 answers every time, a model swap at the 30-answer check every time, a change without a version label after 14 to 55 answers. the misses: a topic shift it caught but labelled
+"unknown", and false alarms in about 1 in 7 test runs on normal traffic. generated
+data, so it needs real traffic next.
 
 **stack:** fastapi on render free, supabase postgres, fastembed (bge-small), groq free for the
 one llm call per incident, cloudflare pages for the site. costs ₹0.
@@ -194,10 +195,12 @@ refusal handling. it didn't make up a story. that's the bar.
 bump, a silent change with no version info, a double change, a slow drift). 300 normal answers,
 then 100 changed ones, through the same code that runs in production.
 
-- cause right: **7 of 8**
-- false incidents on normal traffic: **0 of 2**
-- prompt change caught after **10 answers** (when the bot sends `prompt_version`)
-- the miss: the topic shift was caught after 4 answers, but the note said "unknown"
+3 test bots, each with about 1 and about 7 days of history, one run each:
+- prompt change caught by the **10-answer check** in all 6 runs (when the bot sends `prompt_version`), cause named in 5
+- model swap caught at the **30-answer check** in all 6
+- no version label: found after **14 to 55** answers
+- the misses: the topic shift was caught after 4 to 9 answers but the note said "unknown", and false alarms in
+  about **1 in 7** test runs on normal traffic (360 runs; about half before the 28 Dec rule change)
 
 also measured, and not great: if the prompt changes while the bot is still learning, the new
 behaviour gets learned as normal. with or without version info. that's in the limits now.

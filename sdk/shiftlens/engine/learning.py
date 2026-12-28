@@ -34,7 +34,8 @@ MIN_HOURS       = int(os.environ.get("LEARNING_MIN_HOURS", "2"))   # 1 only for 
 MAX_WIDTH       = 0.03     # 90% interval width of the threshold, cosine distance
 RESAMPLES       = 200
 ROLLING_ROWS    = 500
-ROLLING_DELAY_H = 24
+ROLLING_DELAY_H = 6      # was 24 until 28 Dec 2026 (owner's decision after docs/FALSE_ALARM_STUDY.md and
+                         # docs/FRESH_DATA_STUDY.md: with drift threshold 10, false incidents fell ~8x)
 
 
 def distinct_hours(timestamps):

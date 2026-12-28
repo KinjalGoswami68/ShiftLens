@@ -156,18 +156,17 @@ function IncidentShot() {
   );
 }
 
-/* ---- 4. scorecard (docs/SCORECARD.md, seed 1) ---- */
+/* ---- 4. scorecard (docs/SCORECARD.md: the production pipeline, scripted scenarios, one run each) ---- */
 const CATCHES = [
-  "A prompt change, when you send prompt_version: found after 10 answers, cause named.",
-  "A model swap, when you send model_version: found after 30 answers, cause named.",
-  "The same prompt change with no version sent: found after 24 answers, cause \"unknown\".",
-  "A prompt and a model change at the same time: found after 9 answers, cause \"unknown\".",
-  "Deflecting answers creeping in slowly: found after 15 answers, cause \"unknown\".",
+  "A prompt change, when you set prompt_version: caught within the first 10 answers.",
+  "A model swap: caught by the 30-answer check.",
+  "A change with no version label: caught after 14 to 55 answers in our tests. With prompt_version set, within 10.",
 ];
 const MISSES = [
-  "A shift in what users ask about: found after 4 answers, but the cause came out \"unknown\" instead of a topic shift.",
-  "A change while the bot is still learning: it learns the changed answers as usual.",
-  "Factual errors: change detection does not check facts. Spot-checks catch some, on a sample, when you send your documents.",
+  "False alarms: in our tests, about 1 in 7 runs on normal traffic raised a false incident.",
+  "A change in what users ask about: it notices, but can't name the cause.",
+  "A change during the first 30 answers: it's still learning, so the change can become part of normal.",
+  "Wrong facts: change detection doesn't check facts. Spot-checks catch some when you send your documents.",
 ];
 
 function ScoreList({ title, items }: { title: string; items: readonly string[] }) {
@@ -189,9 +188,8 @@ function Scorecard() {
         <ScoreList title="Misses" items={MISSES} />
       </div>
       <p className="mx-auto mt-6 mb-0 max-w-[720px] text-[15px] leading-[1.55] text-mut">
-        Tested on 8 scripted scenarios, one run each. It got 7 right: it named the cause in 2, said "unknown" in
-        the 3 where the data can't tell, and stayed quiet in the 2 runs where nothing changed. It noticed a topic
-        shift but couldn't name it.
+        Tested through the same code the server runs: scripted changes on 3 test bots with about 1 and about 7
+        days of history, and 360 runs of normal traffic for false alarms.
       </p>
       <p className="mt-4 mb-0"><TextLink href={LINKS.scorecard}>Full results</TextLink></p>
     </Section>
