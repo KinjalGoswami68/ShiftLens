@@ -115,8 +115,12 @@ Run on 28 Dec 2026 with `python scripts/fresh_data_study.py --shuffles 15` (raw 
 this data was used: (a) today's rules, (b) 6-hour delay + drift threshold 10, (c) the drift alarm
 measured on unseen answers + 6-hour delay.
 
-**Data.** The Bitext customer-support dataset (CDLA-Sharing-1.0, downloaded by the script, not
-committed; publishing measurements is allowed without conditions, section 3.5). 26,872 generated,
+**Data.** The Bitext customer-support dataset, "Bitext Sample Customer Support Training Dataset (27K
+responses), v11", (c) Bitext Innovations, 2024: https://huggingface.co/datasets/bitext/Bitext-customer-support-llm-chatbot-training-dataset
+Licence: CDLA-Sharing-1.0 (https://cdla.dev/sharing-1-0/). The script downloads it into `external/`
+(in .gitignore, never committed) and checks its SHA-256. Only measurements are published here; the
+licence puts no conditions on publishing results (section 3.5). Republishing the data itself would
+have to be under CDLA-Sharing-1.0 with Bitext's credit (section 3.1), which this repo does not do. 26,872 generated,
 linguist-curated question/answer pairs. Six test bots by topic: accounts; orders; refunds +
 cancellations; invoices + payments; delivery + shipping; contact + feedback + subscriptions.
 Normal traffic: 15 orders of each bot's 400 normal answers, 90 runs per history length (about 1 and
