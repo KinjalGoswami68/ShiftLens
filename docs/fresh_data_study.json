@@ -1,0 +1,343 @@
+{
+ "shuffles": 15,
+ "bots": [
+  "accounts",
+  "orders",
+  "refunds",
+  "invoices",
+  "delivery",
+  "contact"
+ ],
+ "results": [
+  {
+   "candidate": "a. current rules",
+   "what": "production today",
+   "normal": {
+    "1": {
+     "runs": 90,
+     "runs_with_false_incident": 46,
+     "false_incidents": 100,
+     "answers_after_ready": 30980
+    },
+    "7": {
+     "runs": 90,
+     "runs_with_false_incident": 64,
+     "false_incidents": 152,
+     "answers_after_ready": 30800
+    }
+   },
+   "changes": {
+    "prompt_change": {
+     "1": [
+      10,
+      10,
+      10,
+      4,
+      10,
+      10
+     ],
+     "7": [
+      10,
+      10,
+      7,
+      2,
+      3,
+      4
+     ]
+    },
+    "silent_change": {
+     "1": [
+      49,
+      19,
+      19,
+      4,
+      12,
+      null
+     ],
+     "7": [
+      18,
+      15,
+      7,
+      2,
+      3,
+      4
+     ]
+    },
+    "topic_shift": {
+     "1": [
+      3,
+      2,
+      3,
+      1,
+      3,
+      14
+     ],
+     "7": [
+      3,
+      1,
+      2,
+      1,
+      2,
+      2
+     ]
+    },
+    "fast_drift": {
+     "1": [
+      21,
+      23,
+      25,
+      25,
+      25,
+      23
+     ],
+     "7": [
+      25,
+      21,
+      23,
+      15,
+      21,
+      23
+     ]
+    },
+    "slow_over_hours": {
+     "1": [
+      137,
+      92,
+      109,
+      94,
+      76,
+      55
+     ],
+     "7": [
+      42,
+      34,
+      78,
+      44,
+      39,
+      57
+     ]
+    }
+   }
+  },
+  {
+   "candidate": "b. 6-hour delay + drift threshold 10",
+   "what": "both",
+   "normal": {
+    "1": {
+     "runs": 90,
+     "runs_with_false_incident": 12,
+     "false_incidents": 17,
+     "answers_after_ready": 30980
+    },
+    "7": {
+     "runs": 90,
+     "runs_with_false_incident": 15,
+     "false_incidents": 16,
+     "answers_after_ready": 30800
+    }
+   },
+   "changes": {
+    "prompt_change": {
+     "1": [
+      10,
+      10,
+      10,
+      6,
+      9,
+      9
+     ],
+     "7": [
+      10,
+      10,
+      10,
+      6,
+      7,
+      9
+     ]
+    },
+    "silent_change": {
+     "1": [
+      34,
+      19,
+      17,
+      6,
+      9,
+      9
+     ],
+     "7": [
+      32,
+      18,
+      13,
+      6,
+      7,
+      9
+     ]
+    },
+    "topic_shift": {
+     "1": [
+      4,
+      2,
+      4,
+      2,
+      3,
+      5
+     ],
+     "7": [
+      4,
+      2,
+      3,
+      2,
+      3,
+      4
+     ]
+    },
+    "fast_drift": {
+     "1": [
+      25,
+      25,
+      25,
+      23,
+      25,
+      23
+     ],
+     "7": [
+      25,
+      25,
+      25,
+      25,
+      25,
+      23
+     ]
+    },
+    "slow_over_hours": {
+     "1": [
+      136,
+      83,
+      111,
+      92,
+      89,
+      90
+     ],
+     "7": [
+      135,
+      82,
+      111,
+      80,
+      86,
+      75
+     ]
+    }
+   }
+  },
+  {
+   "candidate": "c. unseen calibration + 6-hour delay",
+   "what": "both",
+   "normal": {
+    "1": {
+     "runs": 90,
+     "runs_with_false_incident": 34,
+     "false_incidents": 49,
+     "answers_after_ready": 30980
+    },
+    "7": {
+     "runs": 90,
+     "runs_with_false_incident": 32,
+     "false_incidents": 66,
+     "answers_after_ready": 30800
+    }
+   },
+   "changes": {
+    "prompt_change": {
+     "1": [
+      10,
+      10,
+      10,
+      4,
+      3,
+      4
+     ],
+     "7": [
+      10,
+      10,
+      10,
+      3,
+      3,
+      5
+     ]
+    },
+    "silent_change": {
+     "1": [
+      34,
+      16,
+      13,
+      4,
+      3,
+      4
+     ],
+     "7": [
+      30,
+      15,
+      10,
+      3,
+      3,
+      5
+     ]
+    },
+    "topic_shift": {
+     "1": [
+      3,
+      2,
+      2,
+      1,
+      2,
+      3
+     ],
+     "7": [
+      3,
+      2,
+      2,
+      1,
+      2,
+      3
+     ]
+    },
+    "fast_drift": {
+     "1": [
+      25,
+      25,
+      25,
+      25,
+      21,
+      23
+     ],
+     "7": [
+      25,
+      21,
+      25,
+      15,
+      21,
+      23
+     ]
+    },
+    "slow_over_hours": {
+     "1": [
+      null,
+      35,
+      107,
+      94,
+      78,
+      108
+     ],
+     "7": [
+      92,
+      35,
+      107,
+      44,
+      78,
+      90
+     ]
+    }
+   }
+  }
+ ]
+}
