@@ -713,7 +713,8 @@ def _ingest_core(company, data, after_save=None):
             _schedule_investigation(company_id, company["company_name"], trigger=version_trigger,
                                     incident=incident)
         else:   # not ready yet: no baseline to investigate against, the reasons say what is wrong
-            _notify(company_id, _incident_text(company["company_name"], incident, action),
+            note = engine_messages.NOTE_LEARNING if action == "open" else None
+            _notify(company_id, _incident_text(company["company_name"], incident, action, note=note),
                     _incident_event(company["company_name"], incident, action))
 
     return {

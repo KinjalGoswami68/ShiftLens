@@ -297,7 +297,7 @@ class Local:
                 if note is None:
                     note = "_No investigation note: no flagged answers in the window._"
             else:
-                note = "_No investigation note: the bot is still learning what normal looks like._"
+                note = messages.NOTE_LEARNING
         text = messages.incident_text(self.name, inc, action, note=note)
         event = messages.incident_event(self.name, inc, action, result)
         with self.store.transaction():

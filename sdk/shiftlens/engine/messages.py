@@ -6,6 +6,8 @@ the same words.
 from . import incidents
 
 SEV_LABEL = {1: "SEV1", 2: "SEV2", 3: "SEV3"}
+# An incident that opens before the bot has a baseline: there is nothing to investigate against.
+NOTE_LEARNING = "_No investigation note: the bot is still learning what normal looks like._"
 
 
 def incident_event(company_name, inc, action, result=None, url_template=None):

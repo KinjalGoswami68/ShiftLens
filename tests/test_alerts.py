@@ -212,6 +212,19 @@ class Endpoints(unittest.TestCase):
         self.assertFalse(main._notify_own(12, "weekly"))        # the weekly report never uses the fallback
         self.assertEqual([x[0] for x in self.sent], ["discord", "discord", "owner"])
 
+    def test_incident_before_a_baseline_says_the_bot_is_still_learning(self):
+        """Opened before the bot has a baseline: the message says why there is no note (it used to
+        say 'daily cap reached or disabled', which was wrong in that case)."""
+        import inspect
+        from datetime import datetime, timezone
+        inc = {"id": 3, "severity": 3, "status": "open", "reasons": ["failed calls: 5 of 6"],
+               "opened_at": datetime(2026, 12, 1, tzinfo=timezone.utc)}
+        text = main._incident_text("Bot", inc, "open", note=main.engine_messages.NOTE_LEARNING)
+        self.assertIn("still learning what normal looks like", text)
+        self.assertNotIn("daily cap", text)
+        src = inspect.getsource(main)
+        self.assertIn('note = engine_messages.NOTE_LEARNING if action == "open" else None', src)
+
     def test_digest_and_review_use_the_same_notify(self):
         """digest.start and review.run get main._notify, so they follow the destination too."""
         import inspect
