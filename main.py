@@ -348,7 +348,7 @@ async def database_unavailable(request: Request, exc: psycopg2.OperationalError)
 # ---------------------------------------------------------------------------
 # Baseline state, distance, drift, version check and incident step live in
 # shiftlens.engine.pipeline (phase 28, L1): the same code runs in local mode.
-_cache = engine._cache          # company_id -> state dict; cleared after imports and key changes
+_cache = engine._cache          # (None, company_id) -> state dict (engine.cache_key); engine.forget clears one
 _public_state = engine.public_state
 
 
@@ -492,7 +492,7 @@ class ImportBody(BaseModel):
 def _after_import(company_id):
     """Re-assess learning on the imported answers (may make the bot ready -> baseline review)."""
     try:
-        _cache.pop(company_id, None)
+        engine.forget(company_id)
         with connection() as conn:
             _build_state(conn, company_id)
     except Exception as e:
@@ -993,7 +993,7 @@ def delete_my_company(x_api_key: Optional[str] = Header(None)):
     with connection() as conn:
         company = _company_or_401(conn, x_api_key)
         counts  = delete_company(conn, company["id"])
-    _cache.pop(company["id"], None)
+    engine.forget(company["id"])
     return {"deleted": company["company_name"], "company_id": company["id"], "rows": counts}
 
 
@@ -1650,7 +1650,7 @@ def me_delete_bot(bot_id: int, request: Request, authorization: Optional[str] = 
     with connection(scope=_user_scope(user)) as conn:
         counts = delete_company(conn, bot["id"])
         add_account_event(conn, user.id, "bot_deleted", bot["id"], {"rows": sum(counts.values())})
-    _cache.pop(bot["id"], None)
+    engine.forget(bot["id"])
     _webhooks.pop(bot["id"], None)
     return {"deleted": True, "bot_id": bot["id"], "rows": counts}
 

@@ -147,7 +147,7 @@ def replay(base, inc, prompt_vec, chat):
     history_incidents = [i + 1 for i, r in enumerate(base) if "open" in bot.feed(r)["incident_msgs"]]
     lr = bot.store.get_learning(bot.id)
     ready_at = next((k + 1 for k, r in enumerate(base) if lr["ready_at"] and r["ts"] >= lr["ready_at"]), None)
-    baseline_size = len((pipeline._cache.get(bot.id) or {}).get("rows") or [])    # when the scenario starts
+    baseline_size = len((pipeline._cache.get(pipeline.cache_key(bot.store, bot.id)) or {}).get("rows") or [])    # when the scenario starts
     open_at = trigger = open_reasons = None
     flags = 0
     for i, r in enumerate(inc):

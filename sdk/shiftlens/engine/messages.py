@@ -37,7 +37,8 @@ def incident_text(company_name, inc, action, note=None):
         head = f"*Incident #{inc['id']} opened ({sev}): {company_name}*\n{reasons}"
         return head + ("\n\n" + note if note else "\n\n_No investigation note (daily cap reached or disabled)._")
     if action == "escalate":
-        return f"*Incident #{inc['id']} escalated to {sev}: {company_name}*\n{reasons}"
+        again = "\nIt had been resolved and opened again." if inc.get("reopen_count") else ""
+        return f"*Incident #{inc['id']} escalated to {sev}: {company_name}*{again}\n{reasons}"
     minutes = int((inc["closed_at"] - inc["opened_at"]).total_seconds() // 60)
     flap = f" It reopened {inc['reopen_count']} time(s) (flapping)." if inc["flapping"] else ""
     return (f"*Incident #{inc['id']} resolved: {company_name}*\nNo new signal for {incidents.QUIET_MINUTES} min; "

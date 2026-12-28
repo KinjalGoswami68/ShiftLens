@@ -150,6 +150,32 @@ class Outbox(Home):
         self.assertTrue(any("*Incident #1 resolved: bot*" in t for t, e in send.calls))
         self.assertEqual(L.store.open_incidents(L.bot_id), [])
 
+    def test_reopen_worse_sends_one_escalated_message(self):
+        """Local path end to end (bot file, outbox, sender): resolved at SEV2 with 2 messages sent,
+        then failed calls within 2 hours: one 'escalated' message (owner's rule, 28 Dec 2026)."""
+        from shiftlens.engine import incidents
+        clock, send = Clock(), Sent()
+        L = self.local.Local("bot", embed=fake_embed, clock=clock, log=lambda *a: None, send=send)
+        L.try_lock()
+        for i in range(80):
+            L.put({"prompt": "Where is my order?", "response": f"It ships soon, order {i}.", "request_id": f"n{i}"})
+            L.process_pending(); clock.t += timedelta(minutes=3)
+        with L.store.transaction():
+            L.store.save_incident(L.bot_id, {
+                "id": None, "status": "resolved", "severity": 2, "opened_at": clock.t - timedelta(minutes=50),
+                "last_signal_at": clock.t - timedelta(minutes=40), "closed_at": clock.t - timedelta(minutes=10),
+                "flapping": False, "reopen_count": 0, "signal_count": 3, "reasons": ["answers drifting from normal"],
+                "slack_messages": 2})
+        for i in range(6):
+            L.put({"prompt": "Where is my order?", "response": "", "status": "error", "request_id": f"e{i}"})
+            L.process_pending(); clock.t += timedelta(seconds=20)
+        L.deliver()
+        escalated = [t for t, e in send.calls if "escalated to SEV1" in t]
+        self.assertEqual(len(escalated), 1, [t[:60] for t, e in send.calls])
+        self.assertIn("It had been resolved and opened again.", escalated[0])
+        inc = L.store.current_incident(L.bot_id)
+        self.assertEqual((inc["severity"], inc["slack_messages"], inc["reopen_count"]), (1, incidents.MAX_SLACK, 1))
+
     def test_without_a_destination_the_message_is_printed(self):
         clock, logs = Clock(), []
         L = open_incident(self.local, clock, None, log=logs.append)

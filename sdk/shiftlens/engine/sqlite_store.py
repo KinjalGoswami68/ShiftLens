@@ -211,6 +211,8 @@ class SqliteStore:
 
     def __init__(self, path, clock=None, log=print):
         self.path = path
+        # the state cache's scope (pipeline.cache_key): this file, or this in-memory database only
+        self.cache_scope = ("sqlite", os.path.abspath(path) if path != ":memory:" else f":memory:{id(self)}")
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.conn = sqlite3.connect(path, timeout=5, isolation_level=None, check_same_thread=False)
         self.conn.execute("PRAGMA busy_timeout = 5000")

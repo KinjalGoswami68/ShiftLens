@@ -1,6 +1,7 @@
 """Phase 33 L3a: local mode (sdk/shiftlens/local.py). The queue, the single-runner lock, processing
 through the engine pipeline, several writer processes, and the SDK's auto(mode="local") making no
 network call. A fake embedder (deterministic vectors) stands in for the model."""
+import hashlib
 import importlib
 import json
 import os
@@ -35,9 +36,12 @@ CENTER = np.random.default_rng(7).normal(size=384)
 
 
 def fake_embed(texts):
+    """Deterministic vectors: seeded from SHA-256 of the text. (It used Python's hash(), which is
+    randomised per process, so about 1 run in 75 got vectors whose "normal" traffic tripped the drift
+    alarm, and 6 tests failed on CI for 6daffab, phase 33.)"""
     out = []
     for t in texts:
-        rng = np.random.default_rng(abs(hash(t)) % (2 ** 32))
+        rng = np.random.default_rng(int.from_bytes(hashlib.sha256(t.encode("utf-8")).digest()[:4], "big"))
         v = CENTER + rng.normal(scale=0.05, size=384)
         out.append((v / np.linalg.norm(v)).astype(np.float32))
     return out

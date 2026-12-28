@@ -25,7 +25,6 @@ The store must provide (bot_id is the server's company_id):
   window_counts(bot_id)                                 -> dict (see incidents.severity_for)
 """
 import hashlib
-import time
 from datetime import datetime, timezone
 
 import numpy as np
@@ -45,7 +44,19 @@ VERSION_FIELDS    = ("prompt_version", "model_version")
 HARD_STATUSES     = {"error", "timeout", "failed", "failure"}
 SEV_LABEL         = {1: "SEV1", 2: "SEV2", 3: "SEV3"}
 
-_cache = {}   # bot_id -> state dict (see build_state); per process, rebuilt from storage
+_cache = {}   # cache_key(store, bot_id) -> state dict (see build_state); per process, rebuilt from storage
+
+
+def cache_key(store, bot_id):
+    """The state cache's key: which storage plus the bot's id in it. Bot ids are only unique within
+    one storage: every local-mode file has bot 1, so two bots in one process must not share a state
+    (phase 33). The server's PgStore has no cache_scope (one database), so its key is (None, id)."""
+    return (getattr(store, "cache_scope", None), int(bot_id))
+
+
+def forget(bot_id, store=None):
+    """Drop a bot's cached state (rebuilt from storage on its next answer)."""
+    _cache.pop(cache_key(store, bot_id), None)
 
 
 def baseline_rows(store, bot_id, learning):
@@ -55,7 +66,7 @@ def baseline_rows(store, bot_id, learning):
         return store.accepted_rows(bot_id, limit=ROLLING_ROWS), False
     anchor = store.rows_by_ids(learning["anchor_ids"] or [])
     if store.incident_open(bot_id):
-        cached = _cache.get(bot_id)
+        cached = _cache.get(cache_key(store, bot_id))
         if cached and cached.get("rows"):
             return cached["rows"], True          # frozen while the incident is open
         rolling = []
@@ -86,7 +97,7 @@ def drift_monitors(vectors, rows, previous=None):
     return {"dist_cusum": dc, "rate_cusum": rc, "stats": stats}
 
 
-def build_state(store, bot_id, previous=None, on_ready=None, log=print):
+def build_state(store, bot_id, previous=None, on_ready=None, log=print, now=None):
     learning = store.get_learning(bot_id) or {"state": "learning", "anchor_ids": None}
     rows, frozen = baseline_rows(store, bot_id, learning)
     rows = sorted(rows, key=lambda r: r[1])[-ASSESS_MAX_ROWS:] if len(rows) > ASSESS_MAX_ROWS else rows
@@ -110,20 +121,25 @@ def build_state(store, bot_id, previous=None, on_ready=None, log=print):
         "frozen"       : frozen,
         **drift_monitors(vectors, rows, previous),
         "since_build"  : 0,
-        "built_at"     : time.monotonic(),
+        "built_at"     : now or datetime.now(timezone.utc),   # the answer's time: a replay's simulated clock
     }
 
 
-def get_state(store, bot_id, on_ready=None, log=print):
-    st = _cache.get(bot_id)
+def get_state(store, bot_id, on_ready=None, log=print, now=None):
+    """The bot's cached state, rebuilt when due. `now`: the answer's time (a replay passes its simulated
+    clock), so "rebuilt at least hourly" means an hour of the bot's traffic, as on the server; it used
+    to be an hour of this computer's clock, which a replay never reaches (phase 33)."""
+    now = now or datetime.now(timezone.utc)
+    key = cache_key(store, bot_id)
+    st = _cache.get(key)
     if st is not None:
         st["since_build"] += 1
         due = (st["since_build"] >= REASSESS_LEARNING if st["state"] != "ready"
-               else st["since_build"] >= REFRESH_EVERY or time.monotonic() - st["built_at"] > REFRESH_SECONDS)
+               else st["since_build"] >= REFRESH_EVERY or (now - st["built_at"]).total_seconds() > REFRESH_SECONDS)
         if not due:
             return st
-    _cache[bot_id] = build_state(store, bot_id, previous=st, on_ready=on_ready, log=log)
-    return _cache[bot_id]
+    _cache[key] = build_state(store, bot_id, previous=st, on_ready=on_ready, log=log, now=now)
+    return _cache[key]
 
 
 def public_state(st):
@@ -247,7 +263,7 @@ def process_answer(store, bot_id, prompt, response, meta, vectors, quality_score
         return {"duplicate": True}
     prompt_vector, response_vector = vectors
     failed_call = response_vector is None
-    state = get_state(store, bot_id, on_ready=on_ready, log=log)
+    state = get_state(store, bot_id, on_ready=on_ready, log=log, now=now)
     level = state["state"]                     # learning | provisional | ready
     ready = level == "ready"
 

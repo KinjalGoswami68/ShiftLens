@@ -15,7 +15,11 @@ Done-when: `python scripts/m8_eval.py` (simulated time). End to end: `scripts/ru
   resolved. Per-alarm Slack messages and M7's cooldown are gone; every alarm is still stored.
 - **Close**: no new signal for 30 min (`INCIDENT_QUIET_MINUTES`). A sweeper thread checks every
   2 min, so incidents close without traffic. A signal within 2 h of closing reopens the same
-  incident as *flapping*, without a new message.
+  incident as *flapping*, without a new message, unless the reopened incident gets worse than
+  anything already reported for it (on the reopen or a later answer): then one "escalated"
+  message, which says it had been resolved and opened again. It counts toward the 3 and may use
+  the last slot (owner's decision, 28 Dec 2026; before, a SEV2 that closed and came back as SEV1
+  sent nothing until it closed again).
 - **Investigation window** (M9 fix found here): starts at the change point among the incident's
   affected answers (flagged or non-answers): the one that maximises the affected rate after it
   minus the rate before it. Starting at "opened - 30 min" or at the first stray flag put normal

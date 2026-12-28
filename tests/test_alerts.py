@@ -354,5 +354,58 @@ class Cap(unittest.TestCase):
         self.assertLessEqual(inc["slack_messages"], incidents.MAX_SLACK)
 
 
+class ReopenWorse(unittest.TestCase):
+    """Owner's rule (28 Dec 2026): a reopened incident that is worse than anything already reported
+    sends one 'escalated' message, counted in the 3-message cap; a reopen at the same or a better
+    severity stays quiet. The engine is shared, so the server and local mode follow it alike."""
+
+    def run_steps(self, steps):
+        now = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+        inc, sent = None, []
+        for kind, value in steps:
+            if kind == "signal":
+                inc, actions = incidents.step(inc, {"severity": value, "reasons": [f"sev {value}"]}, now)
+            else:
+                now += timedelta(minutes=value)
+                inc, actions = incidents.sweep(inc, now)
+            for a in actions:
+                if incidents.slack_allowed(inc, a):
+                    inc["slack_messages"] += 1; sent.append((a, inc["severity"]))
+            now += timedelta(minutes=1)
+        return inc, sent
+
+    def test_reopen_worse_sends_one_escalated_message(self):
+        quiet = incidents.QUIET_MINUTES + 1
+        inc, sent = self.run_steps([("signal", 2), ("wait", quiet), ("signal", 1), ("signal", 1)])
+        self.assertEqual(sent, [("open", 2), ("resolve", 2), ("escalate", 1)])     # the CI case of 6daffab
+        self.assertEqual(inc["slack_messages"], incidents.MAX_SLACK)
+        text = main._incident_text("Bot", dict(inc, id=4), "escalate")
+        self.assertIn("escalated to SEV1", text)
+        self.assertIn("It had been resolved and opened again.", text)
+
+    def test_reopen_then_worse_on_a_later_answer(self):
+        """Reopens at the same severity (quiet), then gets worse on the next answer: one message."""
+        quiet = incidents.QUIET_MINUTES + 1
+        inc, sent = self.run_steps([("signal", 2), ("wait", quiet), ("signal", 2), ("signal", 1), ("signal", 1)])
+        self.assertEqual(sent, [("open", 2), ("resolve", 2), ("escalate", 1)])
+
+    def test_reopen_at_the_same_or_better_severity_stays_quiet(self):
+        quiet = incidents.QUIET_MINUTES + 1
+        for again in (2, 3):
+            inc, sent = self.run_steps([("signal", 2), ("wait", quiet), ("signal", again)])
+            self.assertEqual(sent, [("open", 2), ("resolve", 2)], again)
+            self.assertTrue(inc["flapping"])
+
+    def test_the_cap_still_holds(self):
+        quiet = incidents.QUIET_MINUTES + 1
+        inc, sent = self.run_steps([("signal", 3), ("signal", 2), ("wait", quiet), ("signal", 1)])
+        self.assertEqual([a for a, _ in sent], ["open", "escalate", "resolve"])     # 3 used: nothing more
+        self.assertEqual(inc["severity"], 1)
+
+    def test_a_plain_escalation_still_keeps_the_last_slot(self):
+        inc, sent = self.run_steps([("signal", 3), ("signal", 2), ("signal", 1)])
+        self.assertEqual([a for a, _ in sent], ["open", "escalate"])
+
+
 if __name__ == "__main__":
     unittest.main()

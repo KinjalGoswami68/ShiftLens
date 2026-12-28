@@ -47,6 +47,27 @@ class IncidentPersist(unittest.TestCase):
         self.assertEqual(pipeline.fmt_score(None), "n/a")
         self.assertEqual(pipeline.fmt_score(7.25), 7.25)
 
+    def test_reopen_worse_sends_one_escalated_message(self):
+        """Server path (same function the server calls with its Postgres store): an incident resolved
+        10 min ago at SEV2, with 'opened' and 'resolved' sent, reopens on 5 failed calls at SEV1:
+        one 'escalated' message (owner's rule, 28 Dec 2026)."""
+        now = datetime.now(timezone.utc)
+        self.inc.update(status="resolved", closed_at=now - timedelta(minutes=10), slack_messages=2)
+        self.store.window_counts = lambda cid: {"answers": 6, "flagged": 0, "nonanswers": 0, "hard_failures": 5,
+                                                "usual_flag_rate": 0.02}
+        msgs, inc = pipeline.incident_step(self.store, 12, set(), True, now=now, log=lambda s: None)
+        self.assertEqual(msgs, ["escalate"])
+        self.assertEqual((inc["status"], inc["severity"], inc["slack_messages"], inc["flapping"]), ("open", 1, 3, True))
+        msgs, inc = pipeline.incident_step(self.store, 12, set(), False, now=now, log=lambda s: None)
+        self.assertEqual(msgs, [])
+
+    def test_reopen_same_severity_stays_quiet(self):
+        now = datetime.now(timezone.utc)
+        self.inc.update(status="resolved", closed_at=now - timedelta(minutes=10), slack_messages=2)
+        msgs, inc = pipeline.incident_step(self.store, 12, {"drift"}, True, now=now, log=lambda s: None)
+        self.assertEqual(msgs, [])
+        self.assertEqual((inc["status"], inc["severity"]), ("open", 2))
+
     def test_no_signal_no_write(self):
         pipeline.incident_step(self.store, 12, set(), False, log=lambda s: None)
         self.assertEqual(self.saved, [])
