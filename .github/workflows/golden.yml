@@ -95,3 +95,25 @@ jobs:
           grep -E "^(stream|answers|incidents|learning|verdict)" parity.txt | while IFS= read -r line; do echo "::notice title=Store parity::$line"; done
           { echo '### Store parity (Postgres vs SQLite)'; echo '```'; cat parity.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit $status
+
+      # Stream 2 (phase 33): a simulated clock over 35 hours, so the 6-hour rolling delay and the
+      # distance drift alarm are exercised (stream 1 never reaches them). Runs the engine pipeline
+      # on SQLite for the code before and this commit's code. The code before needs the SQLite store
+      # and the pipeline's clock (phase 28 L2); until main has them, this says so instead of comparing.
+      - name: Stream 2 (drift alarm and rolling delay, simulated clock)
+        if: success() || failure()
+        run: |
+          if [ ! -f base/sdk/shiftlens/engine/sqlite_store.py ] || ! grep -q "now=None" base/sdk/shiftlens/engine/pipeline.py; then
+            echo "::notice title=Golden stream 2::not compared: the code before ($(git -C base rev-parse --short HEAD)) has no SQLite store yet"
+            exit 0
+          fi
+          python scripts/golden_replay.py --stream drift --code base --out drift_before.json
+          python scripts/golden_replay.py --stream drift --code . --out drift_after.json
+          set +e
+          python scripts/golden_replay.py --compare drift_before.json drift_after.json --base-sha "$(git -C base rev-parse HEAD)" > compare2.txt 2>&1
+          status=$?
+          set -e
+          cat compare2.txt
+          grep -E "^(answers|differences|incidents|learning|verdict)" compare2.txt | while IFS= read -r line; do echo "::notice title=Golden stream 2::$line"; done
+          { echo '### Golden stream 2 (simulated clock)'; echo '```'; cat compare2.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $status

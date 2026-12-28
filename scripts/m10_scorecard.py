@@ -13,7 +13,7 @@ Each run: 300 normal answers (the bot's history), a 60-minute gap, then 100 answ
 scenario, one per minute. History "1 day": the 300 normal answers 5 minutes apart (25 hours).
 History "7 days": 34 minutes apart (7.1 days). Readiness and the baseline rules are production's
 defaults (ready after at least 30 answers over 2 clock hours; the anchor is frozen at ready; older
-answers join the baseline 24 hours after they arrive). The state is rebuilt every 100 answers as
+answers join the baseline learning.ROLLING_DELAY_H hours after they arrive, 6 since 28 Dec 2026). The state is rebuilt every 100 answers as
 in production; production also rebuilds it every hour of wall-clock time, which a replay does not
 simulate (it does not change which answers are in the baseline).
 
@@ -322,7 +322,8 @@ def write(results, learning_runs, llm):
              "same results as the server's Postgres store on the same answers (`scripts/store_parity.py`, checked "
              "in CI). Readiness and the baseline rules are production's defaults: the bot becomes ready after at "
              "least 30 answers over 2 clock hours, the answers it has then become its frozen anchor, and newer "
-             "answers join the baseline once they are 24 hours old. So **how much history the bot has changes "
+             f"answers join the baseline once they are {pipeline.ROLLING_DELAY_H} hours old, and the drift alarm fires at "
+             f"{pipeline.DistanceCUSUM(0, 1).h:g}. So **how much history the bot has changes "
              "the result**; both cases are below.", "",
              "Each run: 300 normal answers (the bot's history), then 100 answers of the scenario, one per "
              "minute. One run per seed, so read the counts as single examples, not rates. Notes written by "

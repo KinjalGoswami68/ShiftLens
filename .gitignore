@@ -23,3 +23,6 @@ test-results/
 backups/
 # Vite local env files (web/.env.local: local test settings)
 *.local
+
+# Third-party datasets downloaded by scripts (never committed; their own licences apply)
+external/
