@@ -105,6 +105,7 @@ from alerts import send_slack_text
 import alerts as alert_send
 import _engine_path  # noqa: F401  (sdk/shiftlens/engine)
 from shiftlens.engine import pipeline as engine
+from shiftlens.engine import messages as engine_messages
 from pg_store import PgStore
 import safe_webhook
 import auth
@@ -953,36 +954,11 @@ APP_INCIDENT_URL = os.environ.get("APP_URL", "https://shiftlens.pages.dev/app/")
 
 
 def _incident_event(company_name, inc, action, result=None):
-    """Structured fields of an incident message for the plain webhook (docs/API.md)."""
-    kind = {"open": "incident.opened", "escalate": "incident.escalated", "resolve": "incident.resolved"}[action]
-    iso = lambda t: t.isoformat(timespec="seconds") if t else None
-    event = {"type": kind, "bot_name": company_name, "incident": {
-        "id": inc["id"], "severity": SEV_LABEL[inc["severity"]], "status": inc["status"],
-        "reasons": list(inc["reasons"]), "opened_at": iso(inc["opened_at"]), "closed_at": iso(inc.get("closed_at")),
-        "flapping": bool(inc.get("flapping")), "url": APP_INCIDENT_URL.format(id=inc["id"])}}
-    if result and result.get("report"):
-        r = result["report"]
-        event["note"] = {"investigation_id": result.get("id"), "cause": r.get("cause"),
-                         "confidence": r.get("confidence"), "headline": r.get("headline"),
-                         "claims": [{"text": c.get("text"), "evidence_ids": c.get("evidence_ids", [])}
-                                    for c in r.get("claims", [])],
-                         "example_request_ids": r.get("example_ids", []),
-                         "suggested_check": r.get("suggested_check"), "written_by": result.get("written_by")}
-    return event
+    """Structured fields of an incident message for the plain webhook (shiftlens.engine.messages)."""
+    return engine_messages.incident_event(company_name, inc, action, result, url_template=APP_INCIDENT_URL)
 
 
-def _incident_text(company_name, inc, action, note=None):
-    sev = SEV_LABEL[inc["severity"]]
-    reasons = "\n".join(f"- {r}" for r in inc["reasons"][:5])
-    if action == "open":
-        head = f"*Incident #{inc['id']} opened ({sev}): {company_name}*\n{reasons}"
-        return head + ("\n\n" + note if note else "\n\n_No investigation note (daily cap reached or disabled)._")
-    if action == "escalate":
-        return f"*Incident #{inc['id']} escalated to {sev}: {company_name}*\n{reasons}"
-    minutes = int((inc["closed_at"] - inc["opened_at"]).total_seconds() // 60)
-    flap = f" It reopened {inc['reopen_count']} time(s) (flapping)." if inc["flapping"] else ""
-    return (f"*Incident #{inc['id']} resolved: {company_name}*\nNo new signal for {incidents.QUIET_MINUTES} min; "
-            f"open for {minutes} min, worst {sev}.{flap}")
+_incident_text = engine_messages.incident_text     # the same words in local mode
 
 
 def _incident_sweeper():
