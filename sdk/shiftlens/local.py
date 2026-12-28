@@ -179,8 +179,9 @@ class Local:
             from .engine import pipeline
         except ImportError:
             self.blocked = "deps"
-            self._say_once("deps", 'ShiftLens: local mode needs `pip install "shiftlens[local]"`; '
-                                   "answers are kept in the queue until then.")
+            self._say_once("deps", 'ShiftLens: local mode needs a few more packages. Install them with: '
+                                   'pip install "shiftlens[local]", then run: shiftlens local setup. '
+                                   "Answers are kept in the queue until then.")
             return 0
         if self.embed is None:
             from .engine.embed_local import Embedder
@@ -382,13 +383,15 @@ class Local:
             answers, messages = self.waiting()
         except Exception:
             return
-        parts = [f"{answers} answer(s) not checked yet"] if answers else []
+        n_of = lambda n, w: f"{n} {w}" if n == 1 else f"{n} {w}s"
+        parts = [f"{n_of(answers, 'answer')} not checked yet"] if answers else []
         if messages:
-            parts.append(f"{messages} incident message(s) not sent yet (an 'opened' message waits "
+            parts.append(f"{n_of(messages, 'incident message')} not sent yet (an 'opened' message waits "
                          f"{INVESTIGATION_SETTLE_S} s for its note)")
         if parts:
-            self.log(f"ShiftLens (local): {' and '.join(parts)}. They are kept in {self.path} and handled "
-                     "the next time this bot runs.")
+            one = (answers + messages) == 1
+            self.log(f"ShiftLens (local): {' and '.join(parts)}. {'It is' if one else 'They are'} kept in "
+                     f"{self.path} and handled the next time this bot runs.")
 
     def idle(self):
         """True when nothing is waiting: every answer checked and every message sent."""

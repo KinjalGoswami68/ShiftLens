@@ -66,13 +66,13 @@ class Embedder:
         _quiet_onnxruntime()
         from fastembed import TextEmbedding
         if not model_dir().exists():
-            raise ModelMissing("the embedding model is not on this machine yet: run `shiftlens local setup`")
+            raise ModelMissing("the embedding model is not on this computer yet. Run: shiftlens local setup")
         try:
             self._m = TextEmbedding(MODEL_NAME, cache_dir=str(model_dir()), threads=self.threads,
                                     local_files_only=True)
         except Exception as e:
             raise ModelMissing(f"could not load the model from {model_dir()} ({type(e).__name__}): "
-                               "run `shiftlens local setup`") from e
+                               "run: shiftlens local setup") from e
 
     def __call__(self, texts):
         if self._m is None:

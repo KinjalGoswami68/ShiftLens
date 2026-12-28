@@ -1,0 +1,509 @@
+"""
+The `shiftlens` command (local mode). Plain words, times in this computer's time zone, and every
+problem ends with what to do next.
+
+  shiftlens local setup                      download the model once
+  shiftlens local status [BOT]               what ShiftLens knows about a bot
+  shiftlens local alerts [BOT] [slack|discord|webhook [URL] | off]
+  shiftlens local run [BOT]                  check waiting answers and send waiting messages now
+  shiftlens incidents [BOT]                  list incidents
+  shiftlens incident N [BOT]                 one incident in full
+
+BOT is the name your app uses (shiftlens.auto(mode="local", name=...)); it can be left out when
+there is only one bot on this computer.
+"""
+import argparse
+import getpass
+import json
+import re
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+
+from . import local as _local
+
+SEVERITY = {1: "high", 2: "medium", 3: "low"}
+SENT_TO = {"slack": "Slack", "discord": "Discord", "webhook": "your webhook", "stderr": "your app's error output"}
+ACTION = {"open": "opened", "escalate": "escalated", "resolve": "closed"}
+
+
+class Stop(Exception):
+    """Print the message and exit with code 1."""
+
+
+def out(text=""):
+    print(text, flush=True)
+
+
+# ---- small helpers ----------------------------------------------------------------------------
+def when(dt, now=None):
+    """A time in this computer's time zone: 'today 14:05', 'yesterday 09:12', 'Mon 28 Dec 14:05'."""
+    if dt is None:
+        return "-"
+    if isinstance(dt, str):
+        dt = datetime.fromisoformat(dt)
+    t = dt.astimezone()
+    now = (now or datetime.now(timezone.utc)).astimezone()
+    if t.date() == now.date():
+        return f"today {t:%H:%M}"
+    if t.date() == (now - timedelta(days=1)).date():
+        return f"yesterday {t:%H:%M}"
+    if t.year == now.year:
+        return f"{t:%a} {t.day} {t:%b %H:%M}"
+    return f"{t.day} {t:%b %Y %H:%M}"
+
+
+def plain(text):
+    """Slack formatting -> plain terminal text (no *bold*, _italic_, `code` or evidence ids)."""
+    text = re.sub(r" _\([^)]*\)_", "", text or "")
+    text = re.sub(r"(?<![\w*])\*([^*\n]+)\*(?![\w*])", r"\1", text)
+    text = re.sub(r"(?<![\w_])_([^_\n]+)_(?![\w_])", r"\1", text)
+    return text.replace("`", "")
+
+
+def local_times(text, ref):
+    """The note's UTC times ('07:48 UTC', '2026-12-27 09:12 UTC') in this computer's time zone.
+    `ref`: when the note was written; a time without a date is the last such time before it."""
+    ref = ref.astimezone(timezone.utc)
+
+    def full(m):
+        t = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc)
+        return when(t, ref)
+
+    def short(m):
+        t = ref.replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0, microsecond=0)
+        if t > ref:
+            t -= timedelta(days=1)
+        return when(t, ref)
+    text = re.sub(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}) UTC", full, text)
+    return re.sub(r"\b(\d{2}):(\d{2}) UTC", short, text)
+
+
+def n_of(n, word):
+    """'1 answer', '3 answers'."""
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def bots():
+    """{display name: file} for every local bot on this computer."""
+    found = {}
+    home = _local.home()
+    if not home.exists():
+        return found
+    import sqlite3
+    for f in sorted(home.glob("*.sqlite")):
+        try:
+            c = sqlite3.connect(f"file:{f}?mode=ro", uri=True, timeout=5)
+            row = c.execute("SELECT name FROM bots ORDER BY id LIMIT 1").fetchone()
+            c.close()
+        except sqlite3.Error:
+            continue
+        if row:
+            found[row[0]] = f
+    return found
+
+
+def pick(name):
+    """The bot's name, from the argument or the only bot on this computer."""
+    all_bots = bots()
+    if name:
+        if name in all_bots or _local.db_path(name).exists():
+            return name
+        hint = ("Bots on this computer: " + ", ".join(f'"{b}"' for b in all_bots) + ".") if all_bots else \
+            NO_BOTS
+        raise Stop(f'There is no local bot called "{name}". {hint}')
+    if not all_bots:
+        raise Stop(NO_BOTS)
+    if len(all_bots) > 1:
+        raise Stop("There is more than one bot on this computer: " + ", ".join(f'"{b}"' for b in all_bots)
+                   + ". Add the name, for example: shiftlens incidents \"" + next(iter(all_bots)) + "\"")
+    return next(iter(all_bots))
+
+
+NO_BOTS = ("There are no local bots on this computer yet. Add shiftlens.auto(mode=\"local\") to your app "
+           "and let it answer one question; the bot appears here after that.")
+
+
+def open_bot(name):
+    return _local.Local(name, embed=lambda texts: (_ for _ in ()).throw(RuntimeError("not used")),
+                        log=lambda *a: None)
+
+
+def model_ready():
+    from .engine import embed_local
+    d = embed_local.model_dir()
+    return d.exists() and any(d.iterdir())
+
+
+def needs_extras():
+    """None if local mode's packages are installed, else what to do."""
+    if sys.version_info < (3, 10):
+        return (f"Local mode needs Python 3.10 or newer; this is Python {sys.version_info[0]}.{sys.version_info[1]}. "
+                "Install a newer Python, then run: pip install \"shiftlens[local]\"")
+    from importlib.util import find_spec       # finds the packages without loading them (fast)
+    if find_spec("fastembed") is None or find_spec("numpy") is None:
+        return "Local mode needs a few more packages. Install them with:\n  pip install \"shiftlens[local]\"\n" \
+               "Then run: shiftlens local setup"
+    return None
+
+
+# ---- commands -----------------------------------------------------------------------------------
+CERT_HELP = ("this computer could not check Hugging Face's security certificate. That happens when antivirus "
+             "software or a company network inspects secure connections. Allow huggingface.co in that software, "
+             "or set SSL_CERT_FILE to a file that contains its certificate, then run: shiftlens local setup")
+
+
+def _reach_hugging_face():
+    """None if huggingface.co answers over a checked secure connection, else what to do. Fails in
+    seconds instead of the model library's retries (about 40 s) when the connection cannot work."""
+    try:
+        from huggingface_hub.utils import get_session
+        get_session().head("https://huggingface.co/api/models/Qdrant/bge-small-en-v1.5-onnx-Q", timeout=15)
+        return None
+    except Exception as e:
+        chain, err = [], e
+        while err is not None and len(chain) < 10:
+            chain.append(err)
+            err = err.__cause__ or err.__context__
+        text = " ".join(f"{type(x).__name__} {x}" for x in chain)
+        if "CERTIFICATE_VERIFY_FAILED" in text or "SSLCertVerificationError" in text:
+            return "The download cannot start: " + CERT_HELP
+        if "ImportError" in text or "ModuleNotFoundError" in text:
+            return None                     # the library checks again when it downloads
+        return (f"The download cannot start: huggingface.co did not answer ({type(e).__name__}). Check your "
+                "internet connection, then run: shiftlens local setup")
+
+
+def _quiet_model_library():
+    """The model libraries log retries in colour, warn about tokens and Windows symlinks, and draw
+    progress bars; the command prints one plain line before and one after instead."""
+    import os
+    import warnings
+    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+    os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+    warnings.filterwarnings("ignore", module="huggingface_hub")
+    try:
+        from loguru import logger
+        logger.disable("fastembed")
+    except Exception:
+        pass
+    try:
+        from huggingface_hub.utils import logging as hf_logging
+        hf_logging.set_verbosity_error()
+        from huggingface_hub.utils import disable_progress_bars
+        disable_progress_bars()
+    except Exception:
+        pass
+
+
+def cmd_setup(args):
+    missing = needs_extras()
+    if missing:
+        raise Stop(missing)
+    from .engine import embed_local
+    if model_ready():
+        try:
+            embed_local.Embedder()._load()
+            out(f"The model is already on this computer ({embed_local.model_dir()}). Nothing to do.")
+            out("Next: add shiftlens.auto(mode=\"local\") to your app.")
+            return
+        except Exception:
+            out("The model files on this computer are incomplete. Downloading them again.")
+    _quiet_model_library()                  # before the libraries are imported: they read it once
+    problem = _reach_hugging_face()
+    if problem:
+        raise Stop(problem)
+    out("Downloading the model ShiftLens uses to compare answers (about 70 MB, only this once). "
+        "This can take a minute or two...")
+    try:
+        embed_local.setup(log=lambda *a: None)
+    except Exception as e:
+        raise Stop(f"The download did not finish ({type(e).__name__}). Check your internet connection, "
+                   "then run: shiftlens local setup")
+    out(f"Done. The model is saved in {embed_local.model_dir()} and works without internet from now on.")
+    out("Next: add shiftlens.auto(mode=\"local\") to your app.")
+
+
+def _learning_line(L):
+    lr = L.store.get_learning(L.bot_id)
+    c = L.store.conn
+    n = c.execute("SELECT count(*) FROM outputs WHERE bot_id = ? AND source = 'live'", (L.bot_id,)).fetchone()[0]
+    if lr["state"] == "ready":
+        return f"knows what normal looks like (since {when(lr.get('ready_at'))}); {n_of(n, 'answer')} checked"
+    try:
+        from .engine import learning        # needs numpy (shiftlens[local]); the numbers are a bonus
+    except ImportError:
+        return f"is still learning what normal looks like: {n_of(n, 'answer')} so far"
+    return (f"is still learning what normal looks like: {n_of(n, 'answer')} so far (it needs at least "
+            f"{learning.MIN_ROWS}, spread over at least {learning.MIN_HOURS} different hours)")
+
+
+def _alerts_line(name):
+    from . import local_alerts
+    try:
+        d = local_alerts.destination(_local.slug(name))
+    except local_alerts.Refused as e:
+        return f"unknown ({e})"
+    if not d:
+        return "printed in your app's error output (no destination set)"
+    return f"{local_alerts.NAMES[d['destination']].replace('The webhook', 'your webhook')} (address ending ...{d['url'][-4:]})"
+
+
+def cmd_status(args):
+    name = pick(args.bot)
+    L = open_bot(name)
+    answers, messages = L.waiting()
+    open_incs = L.store.open_incidents(L.bot_id)
+    out(f"Bot: {name}")
+    out(f"File: {L.path}")
+    out(f"Model: {'on this computer' if model_ready() else 'not downloaded yet'}")
+    out(f"ShiftLens {_learning_line(L)}")
+    out("Waiting: " + (f"{n_of(answers, 'answer')} to check, {n_of(messages, 'message')} to send"
+                       if answers or messages else "nothing"))
+    out(f"Alerts go to: {_alerts_line(name)}")
+    out(f"Open incidents: {len(open_incs)}")
+    nxt = []
+    missing = needs_extras()
+    if missing:
+        nxt.append(missing.replace("\n", "\n  "))
+    elif not model_ready():
+        nxt.append("Download the model: shiftlens local setup")
+    if (answers or messages) and not missing:
+        nxt.append(f'Handle the waiting work now: shiftlens local run "{name}" (or just start your app)')
+    if open_incs:
+        nxt.append(f"See the open incident: shiftlens incident {open_incs[-1]['id']} \"{name}\"")
+    if "no destination" in _alerts_line(name):
+        nxt.append(f'Send alerts to Slack, Discord or your own webhook: shiftlens local alerts "{name}" slack')
+    if nxt:
+        out()
+        out("Next:")
+        for line in nxt:
+            out(f"  {line}")
+    L.store.close()
+
+
+def cmd_alerts(args):
+    from . import local_alerts
+    name = "*" if args.all_bots else pick(args.bot)
+    who = "every local bot" if name == "*" else f'"{name}"'
+    key = "*" if name == "*" else _local.slug(name)
+    if not args.where:
+        if name == "*":
+            d = (local_alerts._read().get("alerts") or {}).get("*")
+            out(f"Default for every local bot: {local_alerts.NAMES[d['destination']] if d else 'none'}")
+        else:
+            out(f"Alerts for {who} go to: {_alerts_line(name)}")
+        out(f'To change it: shiftlens local alerts "{name}" slack   (or discord, webhook, off)')
+        return
+    if args.where == "off":
+        if local_alerts.remove(key):
+            out(f"Alerts for {who} are printed in your app's error output again.")
+        else:
+            out(f"Alerts for {who} had no destination; nothing changed.")
+        return
+    url = args.url
+    if not url:
+        hint = {"slack": "Slack incoming webhook URL", "discord": "Discord webhook URL",
+                "webhook": "webhook URL (https://..., or http://localhost:PORT/...)"}[args.where]
+        url = getpass.getpass(f"Paste the {hint} (it stays hidden): ").strip()
+    if not url:
+        raise Stop("No URL given; nothing changed.")
+    out(f"Sending a test message to {local_alerts.NAMES[args.where].replace('The webhook', 'your webhook')}...")
+    try:
+        res = local_alerts.configure("every local bot" if name == "*" else name, key, args.where, url)
+    except local_alerts.Refused as e:
+        raise Stop(f"Not saved: {e}. Fix the URL and run the command again.")
+    out(f"Saved. Alerts for {who} will go there (address ending ...{res['ends_with']}).")
+    if res.get("signing_secret"):
+        out()
+        out("Your signing secret (shown only now, save it in your receiver):")
+        out(f"  {res['signing_secret']}")
+        out("Each message carries X-ShiftLens-Signature; check it with this secret (see docs/LOCAL_MODE.md).")
+
+
+def cmd_run(args):
+    name = pick(args.bot)
+    missing = needs_extras()
+    if missing:
+        raise Stop(missing)
+    L = _local.Local(name, log=lambda *a: None)
+    try:
+        if not L.try_lock():
+            out(f'Your app is running ShiftLens for "{name}" right now, so it handles the waiting work. '
+                "Nothing to do here.")
+            return
+        answers, messages = L.waiting()
+        if not answers and not messages:
+            out(f'Nothing is waiting for "{name}".')
+            return
+        out(f"Waiting: {n_of(answers, 'answer')} to check, {n_of(messages, 'message')} to send.")
+        sent = checked = 0
+        deadline = time.monotonic() + args.wait
+        while time.monotonic() < deadline:
+            L.try_lock()
+            sent += L.deliver()
+            L.sweep()
+            checked += L.process_pending()
+            if L.blocked:
+                raise Stop("The model is not on this computer yet. Run: shiftlens local setup")
+            a, m = L.waiting()
+            if not a and not m:
+                break
+            due_now = L.store.conn.execute("SELECT count(*) FROM outbox WHERE sent_at IS NULL AND given_up_at IS NULL "
+                                           "AND due_at <= ? AND (next_try_at IS NULL OR next_try_at <= ?)",
+                                           (_local._iso(L.clock()),) * 2).fetchone()[0]
+            if not a and not due_now:
+                time.sleep(1)       # an 'opened' message waits 60 s for its note, or a retry waits
+        a, m = L.waiting()
+        out(f"Done: {n_of(checked, 'answer')} checked, {n_of(sent, 'message')} sent.")
+        if a or m:
+            out(f"Still waiting: {n_of(a, 'answer')}, {n_of(m, 'message')}. They are handled the next time your app runs, "
+                f'or run: shiftlens local run "{name}" --wait 600')
+        failed = L.store.conn.execute("SELECT incident_id, last_error FROM outbox WHERE sent_at IS NULL AND "
+                                      "given_up_at IS NULL AND last_error IS NOT NULL").fetchall()
+        for inc_id, err in failed:
+            out(f"Incident #{inc_id}: the last try did not work ({err}). Check: shiftlens local alerts \"{name}\"")
+    finally:
+        L.release()
+        L.store.close()
+
+
+def cmd_incidents(args):
+    name = pick(args.bot)
+    L = open_bot(name)
+    c = L.store.conn
+    rows = c.execute("""SELECT id, status, severity, opened_at, closed_at, reasons FROM incidents WHERE bot_id = ?
+                        ORDER BY id DESC LIMIT ?""", (L.bot_id, args.last)).fetchall()
+    if not rows:
+        out(f'No incidents for "{name}" yet. ShiftLens {_learning_line(L)}.')
+        return
+    total = c.execute("SELECT count(*) FROM incidents WHERE bot_id = ?", (L.bot_id,)).fetchone()[0]
+    out(f'Incidents for "{name}" (newest first, times in this computer\'s time zone):')
+    out()
+    for i, status, sev, opened, closed, reasons in rows:
+        first = (json.loads(reasons) or ["-"])[0]
+        span = f"opened {when(opened)}" + (f", closed {when(closed)}" if closed else "")
+        state = "OPEN  " if status == "open" else "closed"
+        out(f"  #{i:<4} {state}  {SEVERITY.get(sev, sev):<6}  {span}")
+        out(f"         {first[:110]}")
+    if total > len(rows):
+        out(f"\n  ...and {total - len(rows)} older. Show more with --last {total}.")
+    out()
+    out(f"Details: shiftlens incident {rows[0][0]}" + (f' "{name}"' if len(bots()) > 1 else ""))
+    L.store.close()
+
+
+def cmd_incident(args):
+    name = pick(args.bot)
+    L = open_bot(name)
+    inc = L.store._inc(L.store.conn.execute(
+        "SELECT id, bot_id, status, severity, opened_at, last_signal_at, closed_at, flapping, reopen_count, "
+        "signal_count, reasons, slack_messages FROM incidents WHERE bot_id = ? AND id = ?",
+        (L.bot_id, args.number)).fetchone())
+    if not inc:
+        raise Stop(f'There is no incident #{args.number} for "{name}". See the list: shiftlens incidents')
+    out(f"Incident #{inc['id']}: {name}")
+    out(f"Status: {'open' if inc['status'] == 'open' else 'closed'}, severity {SEVERITY.get(inc['severity'])} "
+        f"(SEV{inc['severity']})")
+    out(f"Opened: {when(inc['opened_at'])}    Last sign of trouble: {when(inc['last_signal_at'])}"
+        + (f"    Closed: {when(inc['closed_at'])}" if inc["closed_at"] else ""))
+    if inc["reopen_count"]:
+        out(f"It closed and opened again {n_of(inc['reopen_count'], 'time')}.")
+    out()
+    out("What ShiftLens saw:")
+    for r in inc["reasons"]:
+        out(f"  - {r}")
+    note = L.store.conn.execute("SELECT created_at, report FROM investigations WHERE bot_id = ? AND incident_id = ? "
+                                "AND status = 'done' ORDER BY id DESC LIMIT 1", (L.bot_id, inc["id"])).fetchone()
+    out()
+    if note:
+        out(f"Note (written by rules on this computer, {when(note[0])}):")
+        text = local_times(plain(json.loads(note[1]).get("slack_text", "")), datetime.fromisoformat(note[0]))
+        for line in text.splitlines()[1:]:
+            out(f"  {line}" if line else "")
+    else:
+        pending = L.store.conn.execute("SELECT 1 FROM outbox WHERE incident_id = ? AND action = 'open' AND investigate = 1 "
+                                       "AND text IS NULL", (inc["id"],)).fetchone()
+        out("Note: " + ("not written yet (it is written about a minute after the incident opens, while your app "
+                        f'runs; or run: shiftlens local run "{name}")' if pending else "none for this incident."))
+    out()
+    out("Messages:")
+    msgs = L.store.conn.execute("""SELECT action, sent_at, sent_to, given_up_at, last_error, next_try_at, due_at
+                                   FROM outbox WHERE incident_id = ? ORDER BY id""", (inc["id"],)).fetchall()
+    if not msgs:
+        out("  none")
+    for action, sent_at, sent_to, given_up, err, next_try, due in msgs:
+        label = ACTION.get(action, action)
+        if sent_at:
+            out(f"  {label}: sent to {SENT_TO.get(sent_to, sent_to)} {when(sent_at)}")
+        elif given_up:
+            out(f"  {label}: could not be sent ({err}); it was printed in your app's error output {when(given_up)}")
+        elif err:
+            out(f"  {label}: not sent yet, the last try did not work ({err}); next try {when(next_try)} "
+                "while your app runs")
+        else:
+            out(f"  {label}: waiting, due {when(due)}; it goes out while your app runs, or run: "
+                f'shiftlens local run "{name}"')
+    L.store.close()
+
+
+# ---- entry point ------------------------------------------------------------------------------
+def parser():
+    p = argparse.ArgumentParser(prog="shiftlens", description="ShiftLens local mode: see incidents and set up "
+                                "alerts for bots that run with shiftlens.auto(mode=\"local\").")
+    sub = p.add_subparsers(dest="cmd")
+    loc = sub.add_parser("local", help="set up and run local mode")
+    ls = loc.add_subparsers(dest="local_cmd")
+    ls.add_parser("setup", help="download the model once")
+    s = ls.add_parser("status", help="what ShiftLens knows about a bot")
+    s.add_argument("bot", nargs="?")
+    a = ls.add_parser("alerts", help="where a bot's alerts go: slack, discord, webhook or off")
+    a.add_argument("bot", nargs="?", help="the bot's name (can be left out when there is only one)")
+    a.add_argument("where", nargs="?", choices=["slack", "discord", "webhook", "off"])
+    a.add_argument("url", nargs="?", help="leave out to paste it hidden")
+    a.add_argument("--all-bots", action="store_true", help="set the default for every local bot")
+    r = ls.add_parser("run", help="check waiting answers and send waiting messages now")
+    r.add_argument("bot", nargs="?")
+    r.add_argument("--wait", type=int, default=90, help="seconds to wait at most (default 90)")
+    i = sub.add_parser("incidents", help="list a bot's incidents")
+    i.add_argument("bot", nargs="?")
+    i.add_argument("--last", type=int, default=20)
+    one = sub.add_parser("incident", help="one incident in full")
+    one.add_argument("number", type=int)
+    one.add_argument("bot", nargs="?")
+    return p
+
+
+def _fix_alerts_args(argv):
+    """`shiftlens local alerts slack URL` (no bot name): the first word is a destination."""
+    if len(argv) >= 3 and argv[:2] == ["local", "alerts"] and argv[2] in ("slack", "discord", "webhook", "off"):
+        return argv[:2] + [""] + argv[2:]
+    if len(argv) >= 3 and argv[:2] == ["local", "alerts"] and argv[2] == "--all-bots":
+        return argv[:2] + [""] + argv[3:] + ["--all-bots"]
+    return argv
+
+
+def main(argv=None):
+    argv = _fix_alerts_args(list(sys.argv[1:] if argv is None else argv))
+    p = parser()
+    args = p.parse_args(argv)
+    if getattr(args, "bot", None) == "":
+        args.bot = None
+    commands = {("local", "setup"): cmd_setup, ("local", "status"): cmd_status, ("local", "alerts"): cmd_alerts,
+                ("local", "run"): cmd_run, ("incidents", None): cmd_incidents, ("incident", None): cmd_incident}
+    fn = commands.get((args.cmd, getattr(args, "local_cmd", None)))
+    if fn is None:
+        p.print_help()
+        return 0 if args.cmd is None else 2
+    try:
+        fn(args)
+        return 0
+    except Stop as e:
+        print(str(e), file=sys.stderr, flush=True)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -105,10 +105,41 @@ def _register(name):
         wait = min(300, wait * 2)
 
 
+# Local mode keeps its baseline in a file and checks answers in a background thread. On these
+# platforms the disk is wiped between runs and background work is frozen between requests, so it
+# would never learn what normal looks like. Hosted mode works there. SHIFTLENS_LOCAL_ANYWAY=1
+# overrides (for example a function with a persistent disk mounted at SHIFTLENS_HOME).
+SERVERLESS = (("AWS_LAMBDA_FUNCTION_NAME", "AWS Lambda"), ("FUNCTION_TARGET", "Google Cloud Functions"),
+              ("K_SERVICE", "Google Cloud Run"), ("FUNCTIONS_WORKER_RUNTIME", "Azure Functions"),
+              ("VERCEL", "Vercel"), ("NETLIFY", "Netlify"))
+
+
+def _local_blocked():
+    """Why local mode cannot run here, or None."""
+    if sys.version_info < (3, 10):
+        return (f"local mode needs Python 3.10 or newer (this is {sys.version_info[0]}.{sys.version_info[1]}); "
+                "answers are not recorded.")
+    if os.environ.get("SHIFTLENS_LOCAL_ANYWAY") == "1":
+        return None
+    for var, platform in SERVERLESS:
+        if os.environ.get(var):
+            return (f"local mode does not work on {platform}: its disk is wiped between runs and work in the "
+                    "background is paused between requests, so ShiftLens would never learn what normal looks "
+                    "like. Answers are not recorded. Use hosted mode there (leave out mode=\"local\"), or run "
+                    "local mode on a server or computer that keeps its files.")
+    return None
+
+
 def _start_local(name):
     """Local mode: no registration, no key, nothing sent to ShiftLens's servers. Answers go to
     <SHIFTLENS_HOME or ~/.shiftlens>/<bot>.sqlite and detection runs on this machine."""
     from . import local
+    why = _local_blocked()
+    if why:
+        print(f"ShiftLens: {why}", file=sys.stderr, flush=True)
+        _state["local"] = None
+        _ready.set()
+        return
     try:
         _state["local"] = local.Local(name or _default_name())
         _state["local"].start()
@@ -132,7 +163,7 @@ def _local_exit():
         while _q.unfinished_tasks and time.monotonic() < end:
             time.sleep(0.02)
         if _q.unfinished_tasks:
-            print(f"ShiftLens (local): {_q.unfinished_tasks} answer(s) were still in memory at exit and are lost.",
+            print(f"ShiftLens (local): {_q.unfinished_tasks} answer{'' if _q.unfinished_tasks == 1 else 's'} could not be written to the file before the program ended and {'is' if _q.unfinished_tasks == 1 else 'are'} lost.",
                   file=sys.stderr, flush=True)
         if _state["local"] is not None:
             _state["local"].stop()

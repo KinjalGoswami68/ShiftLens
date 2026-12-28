@@ -240,6 +240,21 @@ class LocalWebhook(Home):
         finally:
             rx.close()
 
+    def test_shares_config_json_with_the_hosted_key(self):
+        """Hosted mode keeps its key in the same config.json: neither side removes the other's part."""
+        import importlib
+        import shiftlens
+        sl = importlib.reload(shiftlens)
+        self.assertTrue(sl._save_key("https://api.example", "sk_test", "hosted bot"))
+        rx = Receiver(status=200)
+        try:
+            self.la.configure("bot", "bot", "webhook", rx.url)
+        finally:
+            rx.close()
+        self.assertEqual(sl._saved_key("https://api.example"), "sk_test")
+        sl._save_key("https://api.example", "sk_test2", "hosted bot")
+        self.assertEqual(self.la.destination("bot")["url"], rx.url)
+
     def test_a_receiver_that_fails_the_test_is_not_saved(self):
         rx = Receiver(status=500)
         try:

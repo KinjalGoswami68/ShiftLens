@@ -4,10 +4,55 @@ Local mode runs ShiftLens's detection on your own machine. Answers, baselines, i
 investigation notes stay in a file on that machine, and nothing reaches our systems. The detection
 code is the same code the hosted server runs (`shiftlens.engine`).
 
+## Getting started
+
+Local mode needs Python 3.10 or newer.
+
+```
+pip install "shiftlens[local]"
+shiftlens local setup          # downloads the model once (about 70 MB)
+```
+
+Then, in your app:
+
 ```python
 import shiftlens
-shiftlens.auto(mode="local")          # or set SHIFTLENS_MODE=local
+shiftlens.auto(mode="local", name="support bot")   # or set SHIFTLENS_MODE=local
 ```
+
+`name` is optional. Without it the bot is named after your program and computer (for example
+"app on my-laptop").
+
+If `shiftlens local setup` says it could not check Hugging Face's security certificate, antivirus
+software or a company network is inspecting secure connections. Allow `huggingface.co` there, or set
+`SSL_CERT_FILE` to a file that contains that software's certificate and run the command again.
+
+## Commands
+
+Times are shown in your computer's time zone. When something is missing, each command says what to
+run next. `BOT` is your bot's name, and you can leave it out when there is only one bot on this
+computer.
+
+| Command | What it does |
+|---|---|
+| `shiftlens local setup` | Downloads the model once. |
+| `shiftlens local status [BOT]` | Shows whether the model is there, whether ShiftLens is still learning what normal looks like, anything waiting, where alerts go, and open incidents. |
+| `shiftlens local alerts [BOT] slack` | Sends alerts to Slack. It asks for the webhook URL (hidden while you paste it), sends a test message, and saves the URL only if the test arrives. Use `discord` or `webhook` instead of `slack` for those. |
+| `shiftlens local alerts [BOT] off` | Stops sending alerts there; they are printed in your app's error output again. |
+| `shiftlens local alerts --all-bots slack` | Sets a default destination for every local bot. |
+| `shiftlens local run [BOT]` | Checks waiting answers and sends waiting messages now, without your app (waits up to 90 s for a note; `--wait` changes that). |
+| `shiftlens incidents [BOT]` | Lists incidents, newest first. |
+| `shiftlens incident N [BOT]` | Shows one incident: what ShiftLens saw, the note, and where each message went. |
+
+`python -m shiftlens ...` works too.
+
+## Where local mode does not run
+
+On AWS Lambda, Google Cloud Functions, Google Cloud Run, Azure Functions, Vercel and Netlify, the
+disk is wiped between runs and background work is paused between requests. ShiftLens would never
+learn what normal looks like there. So local mode does not start on those platforms: it prints one
+line saying why, and answers are not recorded. Use hosted mode there instead. If you have mounted a
+disk that is kept between runs, set `SHIFTLENS_HOME` to it and `SHIFTLENS_LOCAL_ANYWAY=1`.
 
 ## What leaves your machine
 
@@ -23,7 +68,8 @@ Nothing else. There is no registration, no API key and no request to ShiftLens's
 ## Where the data is
 
 One SQLite file per bot: `~/.shiftlens/<bot name>.sqlite` (`SHIFTLENS_HOME` changes the folder).
-Alert settings are in `~/.shiftlens/config.json`. On Linux and macOS that file is readable by your
+Alert settings are in `~/.shiftlens/config.json` (the same file where hosted mode keeps its key;
+each keeps the other's part). On Linux and macOS that file is readable by your
 user only (mode 0600). On Windows it gets your user folder's normal permissions.
 
 ## How answers are handled
@@ -47,16 +93,11 @@ as the hosted service's.
 
 ### Connecting a destination
 
-A test message must arrive before anything is saved:
+Run `shiftlens local alerts [BOT] slack` (or `discord`, `webhook`). A test message must arrive
+before anything is saved. The URL is never printed afterwards, only its last 4 characters.
 
-```python
-from shiftlens import local_alerts
-local_alerts.configure("my bot", "my-bot", "slack", "https://hooks.slack.com/services/...")
-```
-
-The second argument is the bot's file name without `.sqlite`. Use `"*"` to set a default for every
-local bot. For a plain webhook the answer includes `signing_secret`, which is shown only this once.
-Use it to check `X-ShiftLens-Signature`, the same scheme as the hosted plain webhook (docs/API.md).
+For a plain webhook the command shows a signing secret once. Use it to check
+`X-ShiftLens-Signature`, the same scheme as the hosted plain webhook (docs/API.md).
 In local mode `bot.id` is `null` and `incident.url` is `null`, because there is no hosted page.
 
 ### Webhook addresses in local mode
@@ -88,7 +129,7 @@ Nothing is lost silently when your program exits early:
 - **The next start.** The next time this bot runs (any program that uses the same bot name), it
   sends the waiting messages first, writing the note if needed, then checks the waiting answers.
   This needs the program to keep running for a few seconds; a script that exits at once can call
-  `shiftlens.flush()` first. A message sent more than 10 minutes after it was due starts with
+  `shiftlens.flush()` first, or you can run `shiftlens local run` afterwards. A message sent more than 10 minutes after it was due starts with
   *Sent late: this was due at ...* and says why.
 - **Waiting before exit.** Call `shiftlens.flush(timeout)`. It returns `True` once every answer
   is checked and every message is sent, including the 60-second note. It returns `False` at once
