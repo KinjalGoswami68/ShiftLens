@@ -158,16 +158,16 @@ function IncidentShot() {
 
 /* ---- 4. scorecard (docs/SCORECARD.md: the production pipeline, scripted scenarios, one run each) ---- */
 const CATCHES = [
-  "A prompt change with prompt_version set: found by the 10-answer check in all 6 runs; the cause was named in 5.",
-  "A model swap: found at the 30-answer check in all 6 runs, cause named.",
-  "A change with no version label on a bot with about 7 days of history: found in all 3 runs, after 8 to 35 answers.",
+  "A prompt change, when you set prompt_version: caught within the first 10 answers.",
+  "A model swap: caught by the 30-answer check.",
+  "A change with no version label, once the bot has about a week of history: caught after 8 to 35 answers.",
 ];
 const MISSES = [
-  "A change with no version label on a bot with about a day of history: found in 1 of 3 runs (after 41 answers). Set prompt_version.",
-  "False alarms: 1 of 3 test bots opened \"answers drifting\" incidents on normal traffic, after 7 answers and once during its 7 days of history.",
-  "A shift in what users ask about: found after 3 to 12 answers, but the cause came out \"unknown\" instead of a topic shift.",
-  "A change while the bot is still learning (its first 30 answers): nothing is flagged yet, so those answers can become part of what it learns as normal.",
-  "Factual errors: change detection does not check facts. Spot-checks catch some, on a sample, when you send your documents.",
+  "A change with no version label on a bot with about a day of history: caught in only 1 of 3 tests. Set prompt_version.",
+  "False alarms: 1 of 3 test bots raised an incident on normal traffic.",
+  "A change in what users ask about: it notices, but can't name the cause.",
+  "A change during the first 30 answers: it's still learning, so the change can become part of normal.",
+  "Wrong facts: change detection doesn't check facts. Spot-checks catch some when you send your documents.",
 ];
 
 function ScoreList({ title, items }: { title: string; items: readonly string[] }) {
