@@ -10,6 +10,8 @@ import tempfile
 import uuid
 from contextlib import contextmanager
 
+import _engine_path  # noqa: F401
+
 from dotenv import load_dotenv
 
 # Load .env for local runs. load_dotenv() does NOT override variables that
@@ -1377,22 +1379,8 @@ def finish_investigation(conn, investigation_id, status, report=None, incident_s
           confidence, written_by, fallback_reason, bool(slack_sent), int(investigation_id)))
 
 
-def change_point(rows, min_after=3):
-    """rows: [(ts, affected)] oldest first. Timestamp of the affected answer that
-    maximises rate(after, inclusive) - rate(before); None if nothing is affected."""
-    n = len(rows)
-    total = sum(1 for _, hit in rows if hit)
-    best, best_ts, before = -1.0, None, 0
-    for i, (ts, hit) in enumerate(rows):
-        if hit and n - i >= min_after:
-            after_rate = (total - before) / (n - i)
-            before_rate = before / i if i else 0.0
-            if after_rate - before_rate > best:
-                best, best_ts = after_rate - before_rate, ts
-        before += bool(hit)
-    if best_ts is None and total:
-        best_ts = next(ts for ts, hit in rows if hit)
-    return best_ts
+# change_point moved word for word to shiftlens.engine.notes (phase 33, L3b): local notes use it too.
+from shiftlens.engine.notes import change_point  # noqa: E402,F401
 
 
 _WINDOW_COLS = """id, request_id, "timestamp", prompt, response, is_anomaly, similarity, status,

@@ -219,7 +219,8 @@ class NoNetwork(unittest.TestCase):
         tree = ast.parse((ROOT / "sdk" / "shiftlens" / "engine" / "sqlite_store.py").read_text(encoding="utf-8"))
         mods = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
         mods |= {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
-        self.assertEqual(mods - {"json", "os", "shutil", "sqlite3", "contextlib", "datetime", "time", "numpy"}, set())
+        # notes: the engine's investigation rules (numpy only, no network), for local notes (L3b)
+        self.assertEqual(mods - {"json", "os", "shutil", "sqlite3", "contextlib", "datetime", "time", "numpy", "notes"}, set())
 
     def test_queueing_needs_no_numpy(self):
         """The SDK queues answers into the local file without numpy installed."""

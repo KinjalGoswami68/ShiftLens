@@ -326,7 +326,8 @@ def rules_only_report(pack):
     }
 
 
-def slack_text(company_name, inv_id, report, written_by, pack):
+def slack_text(company_name, inv_id, report, written_by, pack, rules_line="Rules-only report (LLM unavailable)"):
+    """rules_line: the last line's words for a rules-only report (local mode has no LLM)."""
     c = report["confidence"]
     lines = [
         f"*Investigation #{inv_id}: {company_name}*",
@@ -343,7 +344,7 @@ def slack_text(company_name, inv_id, report, written_by, pack):
               f"_Trigger: {pack.get('trigger', 'flagged answers')}. Incident start {pack['incident_start']}; "
               f"{pack['counts']['flagged']} {pack.get('affected_label', 'flagged answers')} of "
               f"{pack['counts']['incident_rows']} answers since then. "
-              + ("Written by " + written_by if written_by != "rules" else "Rules-only report (LLM unavailable)")
+              + ("Written by " + written_by if written_by != "rules" else rules_line)
               + "._"]
     return "\n".join(lines)
 
@@ -386,3 +387,21 @@ def analyse(company_name, incident_start, baseline, incident, past, trigger=None
                        else "flagged answers in the last 30 minutes")
     pack["affected_label"] = (f"answers on {trigger['field']} '{trigger['value']}'" if trigger else "flagged answers")
     return pack
+
+
+def change_point(rows, min_after=3):
+    """rows: [(ts, affected)] oldest first. Timestamp of the affected answer that
+    maximises rate(after, inclusive) - rate(before); None if nothing is affected."""
+    n = len(rows)
+    total = sum(1 for _, hit in rows if hit)
+    best, best_ts, before = -1.0, None, 0
+    for i, (ts, hit) in enumerate(rows):
+        if hit and n - i >= min_after:
+            after_rate = (total - before) / (n - i)
+            before_rate = before / i if i else 0.0
+            if after_rate - before_rate > best:
+                best, best_ts = after_rate - before_rate, ts
+        before += bool(hit)
+    if best_ts is None and total:
+        best_ts = next(ts for ts, hit in rows if hit)
+    return best_ts

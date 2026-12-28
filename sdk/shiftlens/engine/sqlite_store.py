@@ -121,6 +121,28 @@ LOCAL_MIGRATIONS = [
                key   TEXT PRIMARY KEY,
                value TEXT NOT NULL)""",
     ]),
+    (3, "local mode: alert outbox (notes and alerts survive a process exit)", [
+        """CREATE TABLE outbox (
+               id               INTEGER PRIMARY KEY,
+               bot_id           INTEGER NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+               incident_id      INTEGER NOT NULL,
+               action           TEXT    NOT NULL,      -- open | escalate | resolve
+               incident         TEXT    NOT NULL,      -- the incident as it was at the action (JSON)
+               trigger_info     TEXT,                  -- a version regression that opened it (JSON)
+               investigate      INTEGER NOT NULL DEFAULT 0,
+               created_at       TEXT    NOT NULL,
+               due_at           TEXT    NOT NULL,      -- 'open' with a baseline: 60 s later, as on the server
+               text             TEXT,                  -- written once, at the first try; retries send it unchanged
+               event            TEXT,                  -- the plain webhook's structured fields (JSON)
+               investigation_id INTEGER,
+               attempts         INTEGER NOT NULL DEFAULT 0,
+               next_try_at      TEXT,
+               last_error       TEXT,                  -- a short reason, never a URL
+               sent_at          TEXT,
+               sent_to          TEXT,                  -- slack | discord | webhook | stderr
+               given_up_at      TEXT)""",
+        "CREATE INDEX outbox_waiting_idx ON outbox (sent_at, given_up_at, due_at)",
+    ]),
 ]
 
 
@@ -376,6 +398,54 @@ class SqliteStore:
                              flapping=?, reopen_count=?, signal_count=?, reasons=?, slack_messages=? WHERE id=?""",
                           vals + (int(inc["id"]),))
         return inc["id"]
+
+    # ---- investigation notes (local mode; the server's are in database.py) --------------------
+    def fetch_window(self, bot_id, lookback_minutes=30, baseline_limit=300, incident_limit=300, start=None,
+                     signal_since=None):
+        """As database.fetch_window: (incident_start, baseline_rows, incident_rows)."""
+        from .notes import change_point
+        b = int(bot_id)
+        if start is None and signal_since is not None:
+            rows = self.conn.execute("""
+                SELECT ts, (is_anomaly = 1 OR coalesce(is_nonanswer, 0) = 1
+                            OR coalesce(quality_flags, '[]') NOT IN ('[]', 'null', '')) FROM outputs
+                WHERE bot_id = ? AND ts >= ? ORDER BY ts""", (b, iso(signal_since))).fetchall()
+            start = change_point([(parse(t), bool(hit)) for t, hit in rows])
+        if start is None:
+            first = self.conn.execute("""
+                SELECT min(ts) FROM outputs
+                WHERE bot_id = ? AND (is_anomaly = 1 OR coalesce(quality_flags, '[]') NOT IN ('[]', 'null', ''))
+                AND ts > ?""", (b, iso(self._now() - timedelta(minutes=int(lookback_minutes))))).fetchone()[0]
+            start = parse(first)
+        if start is None:
+            return None, [], []
+        baseline = self._window(self.conn.execute(
+            f"SELECT {_WINDOW_COLS} FROM outputs WHERE bot_id = ? AND ts < ? ORDER BY ts DESC LIMIT ?",
+            (b, iso(start), int(baseline_limit))).fetchall())
+        incident = self._window(self.conn.execute(
+            f"SELECT {_WINDOW_COLS} FROM outputs WHERE bot_id = ? AND ts >= ? ORDER BY ts ASC LIMIT ?",
+            (b, iso(start), int(incident_limit))).fetchall())
+        return start, list(reversed(baseline)), incident
+
+    def past_investigations(self, bot_id, days=30):
+        """As database.get_past_investigations."""
+        rows = self.conn.execute("""SELECT id, created_at, cause, confidence FROM investigations
+                                    WHERE bot_id = ? AND status = 'done' AND created_at > ?
+                                    ORDER BY created_at DESC LIMIT 20""",
+                                 (int(bot_id), iso(self._now() - timedelta(days=int(days))))).fetchall()
+        return [{"id": r[0], "created_at": parse(r[1]), "cause": r[2], "confidence": r[3]} for r in rows]
+
+    def save_investigation(self, bot_id, incident_id, status, report=None, cause=None, confidence=None,
+                           written_by=None):
+        return self.conn.execute("""INSERT INTO investigations (bot_id, incident_id, created_at, status, cause,
+                                    confidence, written_by, report) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                                 (int(bot_id), incident_id, iso(self._now()), status, cause, confidence, written_by,
+                                  None if report is None else json.dumps(report, default=str))).lastrowid
+
+    def open_incidents(self, bot_id):
+        cols = ", ".join("bot_id" if c == "company_id" else c for c in _INC_COLS)
+        return [self._inc(r) for r in self.conn.execute(
+            f"SELECT {cols} FROM incidents WHERE bot_id = ? AND status = 'open' ORDER BY id", (int(bot_id),))]
 
     def window_counts(self, bot_id, minutes=30, usual_days=7):
         now = self._now()

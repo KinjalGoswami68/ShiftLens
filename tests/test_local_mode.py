@@ -157,7 +157,7 @@ class SdkLocalMode(Home):
              mock.patch.object(sys, "stderr", new=type("E", (), {"write": lambda s, t: logs.append(t), "flush": lambda s: None})()):
             sl.auto(mode="local", prompt_version="v1", name="local test bot")
             oa.Completions().create(model="m", messages=MSGS)
-            self.assertTrue(sl.flush(5))
+            self.assertFalse(sl.flush(5))      # written to the file, but not checked: no model yet
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline and not any("setup" in t for t in logs):
                 time.sleep(0.1)

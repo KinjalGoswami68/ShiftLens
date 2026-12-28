@@ -20,7 +20,7 @@ never raised to the caller; a wrapped client returns exactly what it returned be
 answer carries a request_id, so a retry cannot store it twice. `context` (e.g. RAG documents)
 is used by the server for a spot-check and never stored.
 """
-import json, os, queue, socket, sys, threading, time, urllib.error, urllib.request, uuid
+import atexit, json, os, queue, socket, sys, threading, time, urllib.error, urllib.request, uuid
 from pathlib import Path
 
 __version__ = "0.2.1"
@@ -112,10 +112,33 @@ def _start_local(name):
     try:
         _state["local"] = local.Local(name or _default_name())
         _state["local"].start()
+        # Run before Python's own shutdown starts (threading's exit hooks), while the runner can still
+        # finish an import; plain atexit is the fallback where that hook does not exist.
+        try:
+            threading._register_atexit(_local_exit)
+        except Exception:
+            atexit.register(_local_exit)
     except Exception as e:      # never break the app: answers are dropped (and counted) instead
         print(f"ShiftLens: local mode could not start ({type(e).__name__}: {e}).", file=sys.stderr, flush=True)
         _state["local"] = None
     _ready.set()
+
+
+def _local_exit():
+    """At exit: write answers still in memory to the file (fast, no network), stop the runner and
+    say what is waiting. Nothing is dropped: the next start of this bot handles it."""
+    try:
+        end = time.monotonic() + 2
+        while _q.unfinished_tasks and time.monotonic() < end:
+            time.sleep(0.02)
+        if _q.unfinished_tasks:
+            print(f"ShiftLens (local): {_q.unfinished_tasks} answer(s) were still in memory at exit and are lost.",
+                  file=sys.stderr, flush=True)
+        if _state["local"] is not None:
+            _state["local"].stop()
+            _state["local"] = None
+    except Exception:
+        pass
 
 
 def init(api_key=None, url=None, timeout=None, name=None, register=True, mode=None):
@@ -217,11 +240,28 @@ def track(prompt, response, context=None, **meta):
 
 
 def flush(timeout=60):
-    """Wait until queued answers are sent (call before a short script exits). Returns True if done."""
+    """Wait until queued answers are sent (call before a short script exits). Returns True if done.
+    Local mode: also waits until every answer is checked and every incident message sent (an
+    'opened' message waits 60 s for its note); returns False at once if answers cannot be checked
+    yet (the model or `shiftlens[local]` is missing). Anything left is handled at the next start."""
     end = time.monotonic() + timeout
     while _q.unfinished_tasks and time.monotonic() < end:
         time.sleep(0.05)
-    return _q.unfinished_tasks == 0
+    if _q.unfinished_tasks:
+        return False
+    loc = _state["local"]
+    if _cfg["mode"] != "local" or loc is None:
+        return True
+    while time.monotonic() < end:
+        try:
+            if loc.idle():
+                return True
+        except Exception:
+            return False
+        if loc.blocked:
+            return False
+        time.sleep(0.1)
+    return False
 
 
 def stats():
