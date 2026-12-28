@@ -164,7 +164,7 @@ const CATCHES = [
 ];
 const MISSES = [
   "A change with no version label on a bot with about a day of history: caught in only 1 of 3 tests. Set prompt_version.",
-  "False alarms: 1 of 3 test bots raised an incident on normal traffic.",
+  "False alarms: common today. In our tests on normal traffic, about half the test runs raised a false \"answers drifting\" incident. A fix is being tested.",
   "A change in what users ask about: it notices, but can't name the cause.",
   "A change during the first 30 answers: it's still learning, so the change can become part of normal.",
   "Wrong facts: change detection doesn't check facts. Spot-checks catch some when you send your documents.",
