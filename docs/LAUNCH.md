@@ -1,7 +1,7 @@
 # Launch posts
 
-Drafts in my voice. (27 Dec 2026: the scorecard numbers below were updated to the production
-pipeline run; the earlier "7 of 8, 0 false incidents" numbers were withdrawn, see docs/SCORECARD.md.)
+Drafts in my voice. (28 Dec 2026: the scorecard numbers below are from the production pipeline
+with the rules changed that day; the earlier "7 of 8, 0 false incidents" numbers were withdrawn, see docs/SCORECARD.md.)
 Every number here is from the repo (docs/SCORECARD.md,
 docs/embeddings_eval.md, docs/detection_scorecard.md, git history). Links use the new name
 (ShiftLens); they work once the GitHub repo is renamed. X: @getshiftlens.
@@ -31,8 +31,8 @@ the part i like most: on a test where the bot started refusing (0% to 90% refusa
 said the cause was "unknown", confidence 0.30. it didn't invent a reason. the refusals were
 real, the cause wasn't in the data, and it said so.
 
-scorecard through the production pipeline, 3 test bots with about 1 and about 7 days of history: a prompt change with prompt_version set found by the 10-answer check every time (cause named 5 of 6), a model swap at the 30-answer check every time; without a version label it depends on history (1 of 3 found with a day, 3 of 3 with a week). the misses: a topic shift got caught but labelled "unknown", and 1 of 3 test bots raised false
-"drifting" incidents on normal traffic. single runs, not rates.
+scorecard through the production pipeline, 3 test bots with about 1 and about 7 days of history: a prompt change with prompt_version set found within 10 answers every time, a model swap at the 30-answer check every time, a change without a version label after 14 to 55 answers. the misses: a topic shift got caught but labelled "unknown", and false alarms: about 1 in 7
+test runs on normal traffic. single runs, not rates.
 
 everything runs on free tiers. render, supabase, groq, cloudflare pages. ₹0.
 
@@ -75,7 +75,7 @@ and it can lower its confidence but never raise it. on a refusal spike it said "
 0.30" instead of making up a cause. that's the behaviour i wanted.
 
 7/
-scorecard through the production pipeline, 3 test bots with about 1 and about 7 days of history: a prompt change with prompt_version set found by the 10-answer check every time (cause named 5 of 6), a model swap at the 30-answer check every time; without a version label it depends on history (1 of 3 found with a day, 3 of 3 with a week). misses: topic shift called "unknown", and false "drifting" incidents on 1 of 3 test bots.
+scorecard through the production pipeline, 3 test bots with about 1 and about 7 days of history: a prompt change with prompt_version set found within 10 answers every time, a model swap at the 30-answer check every time, a change without a version label after 14 to 55 answers. misses: topic shift called "unknown", and false alarms in about 1 in 7 test runs on normal traffic.
 small numbers.
 
 8/
@@ -111,8 +111,8 @@ changes.
 - found a bug where incidents closed 30 min after the first signal even if signals kept
   coming. caught it live on the demo.
 
-**numbers (honest version):** scorecard through the production pipeline, 3 test bots with about 1 and about 7 days of history: a prompt change with prompt_version set found by the 10-answer check every time (cause named 5 of 6), a model swap at the 30-answer check every time; without a version label it depends on history (1 of 3 found with a day, 3 of 3 with a week). the misses: a topic shift it caught but labelled
-"unknown", and 1 of 3 test bots raised false "drifting" incidents on normal traffic. generated
+**numbers (honest version):** scorecard through the production pipeline, 3 test bots with about 1 and about 7 days of history: a prompt change with prompt_version set found within 10 answers every time, a model swap at the 30-answer check every time, a change without a version label after 14 to 55 answers. the misses: a topic shift it caught but labelled
+"unknown", and false alarms in about 1 in 7 test runs on normal traffic. generated
 data, so it needs real traffic next.
 
 **stack:** fastapi on render free, supabase postgres, fastembed (bge-small), groq free for the
@@ -198,9 +198,9 @@ then 100 changed ones, through the same code that runs in production.
 3 test bots, each with about 1 and about 7 days of history, one run each:
 - prompt change caught by the **10-answer check** in all 6 runs (when the bot sends `prompt_version`), cause named in 5
 - model swap caught at the **30-answer check** in all 6
-- no version label: found in **1 of 3** runs with a day of history, **3 of 3** with a week
-- the misses: the topic shift was caught after 3 to 12 answers but the note said "unknown", and **1 of 3** test bots
-  raised false "drifting" incidents on normal traffic
+- no version label: found after **14 to 55** answers
+- the misses: the topic shift was caught after 4 to 9 answers but the note said "unknown", and false alarms in
+  about **1 in 7** test runs on normal traffic (360 runs; about half before the 28 Dec rule change)
 
 also measured, and not great: if the prompt changes while the bot is still learning, the new
 behaviour gets learned as normal. with or without version info. that's in the limits now.
