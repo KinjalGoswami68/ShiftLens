@@ -160,10 +160,11 @@ function IncidentShot() {
 const CATCHES = [
   "A prompt change, when you set prompt_version: caught within the first 10 answers.",
   "A model swap: caught by the 30-answer check.",
-  "With prompt_version set, our tests catch a change within 10 answers. We're re-measuring the rest "
-    + "(changes with no version label, and false alarms) after fixing how our tests replay time.",
+  "Without prompt_version, our tests still caught every prompt change, after 5 to 39 answers (median 14).",
 ];
 const MISSES = [
+  "False alarms: about 1 in 7 of our test bots raised a false incident at some point. "
+    + "That's roughly 1 per 1,800 normal answers.",
   "A change in what users ask about: it notices, but can't name the cause.",
   "A change during the first 30 answers: it's still learning, so the change can become part of normal.",
   "Wrong facts: change detection doesn't check facts. Spot-checks catch some when you send your documents.",
@@ -188,8 +189,8 @@ function Scorecard() {
         <ScoreList title="Misses" items={MISSES} />
       </div>
       <p className="mx-auto mt-6 mb-0 max-w-[720px] text-[15px] leading-[1.55] text-mut">
-        Tested through the same code the server runs: scripted changes on 3 test bots with about 1 and about 7
-        days of history, and 360 runs of normal traffic for false alarms.
+        Tested through the same code the server runs: scripted changes on test bots built from two datasets,
+        with about 1 and about 7 days of history, and 360 test bots on normal traffic for false alarms.
       </p>
       <p className="mt-4 mb-0"><TextLink href={LINKS.scorecard}>Full results</TextLink></p>
     </Section>
