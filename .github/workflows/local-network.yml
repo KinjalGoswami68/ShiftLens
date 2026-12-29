@@ -36,10 +36,12 @@ jobs:
       fail-fast: false
       matrix:
         python: ["3.10", "3.14"]
-    env:
-      SHIFTLENS_HOME: ${{ runner.temp }}/shiftlens-home
     steps:
       - uses: actions/checkout@v7
+
+      # the runner context is not available in a job-level env: block, so set it here
+      - name: Where local mode keeps its files
+        run: echo "SHIFTLENS_HOME=$RUNNER_TEMP/shiftlens-home" >> "$GITHUB_ENV"
 
       - uses: actions/setup-python@v7
         with:

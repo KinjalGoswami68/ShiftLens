@@ -32,6 +32,8 @@ jobs:
     env:
       # 127.0.0.1, not localhost: some systems try IPv6 first and every connect waits
       TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/shiftlens_test
+      # not a secret: if this value shows up in the test output, a test printed the environment
+      SHIFTLENS_ENV_CANARY: env-canary-${{ github.run_id }}-not-a-secret
     steps:
       - uses: actions/checkout@v7
 
@@ -51,6 +53,11 @@ jobs:
         run: |
           mkdir -p test-results
           python -m unittest discover -s tests -t . -v > test-results/unittest.txt 2>&1; st=$?
+          # checked before anything is printed: the output would carry the dump into this public log
+          if grep -qF "$SHIFTLENS_ENV_CANARY" test-results/unittest.txt; then
+            echo "::error title=Environment printed::a test printed the process environment; output withheld from the log"
+            exit 1
+          fi
           tail -n 60 test-results/unittest.txt
           grep -E "^(FAIL|ERROR): " test-results/unittest.txt | sed 's/^/::error title=Failed test::/' || true
           grep -E -A 12 "^(FAIL|ERROR): " test-results/unittest.txt | grep -E "Error|assert" | head -n 20 | sed 's/^/::error title=Failure detail::/' || true
