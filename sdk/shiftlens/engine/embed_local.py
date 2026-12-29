@@ -2,19 +2,21 @@
 Embeddings on the developer's machine (local mode): the same model as the server
 (BAAI/bge-small-en-v1.5, int8 ONNX, CPU), in <SHIFTLENS_HOME>/models.
 
-Network: only `setup()` downloads, once, from Hugging Face. `load()` never connects anywhere:
-it sets HF_HUB_OFFLINE=1 and HF_HUB_DISABLE_TELEMETRY=1 before the libraries are imported, asks
-FastEmbed for local files only, and turns onnxruntime's telemetry events off. If the model is not
-there, `load()` fails with a message that says to run `shiftlens local setup`; it never falls back
-to downloading.
+Network: only `setup()` downloads, once, from Hugging Face. Loading never connects anywhere: it
+asks FastEmbed for local files only and turns onnxruntime's telemetry events off. If the model is
+not there, loading fails with a message that says to run `shiftlens local setup`; it never falls
+back to downloading. scripts/local_network_probe.py checks this with every other connection blocked.
+
+It does not set HF_HUB_OFFLINE: that switch is process-wide, so the app's own Hugging Face
+downloads would fail after ShiftLens loads its model (it did until phase 33 L4). The telemetry
+switches below are set only where the app has not set them itself.
 """
 import os
 from pathlib import Path
 
 MODEL_NAME = "BAAI/bge-small-en-v1.5"
 DIM = 384
-OFFLINE_ENV = {"HF_HUB_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1", "HF_HUB_DISABLE_IMPLICIT_TOKEN": "1",
-               "DO_NOT_TRACK": "1"}
+TELEMETRY_OFF_ENV = {"HF_HUB_DISABLE_TELEMETRY": "1", "HF_HUB_DISABLE_IMPLICIT_TOKEN": "1", "DO_NOT_TRACK": "1"}
 
 
 class ModelMissing(RuntimeError):
@@ -62,7 +64,8 @@ class Embedder:
         self._m = None
 
     def _load(self):
-        os.environ.update(OFFLINE_ENV)            # before huggingface_hub / fastembed are used
+        for k, v in TELEMETRY_OFF_ENV.items():    # before huggingface_hub / fastembed are imported
+            os.environ.setdefault(k, v)
         _quiet_onnxruntime()
         from fastembed import TextEmbedding
         if not model_dir().exists():

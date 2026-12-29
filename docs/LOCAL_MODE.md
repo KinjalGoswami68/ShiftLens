@@ -60,10 +60,19 @@ disk that is kept between runs, set `SHIFTLENS_HOME` to it and `SHIFTLENS_LOCAL_
   Discord or webhook (see below). Without a destination they are printed to your program's error
   output.
 - **The model download**, once: `shiftlens local setup` downloads the embedding model
-  (`BAAI/bge-small-en-v1.5`) from Hugging Face. After that the model is loaded with downloads and
-  telemetry switched off.
+  (`BAAI/bge-small-en-v1.5`) from Hugging Face. After that the model is loaded from the files on
+  your machine only; it never downloads again, and Hugging Face and onnxruntime telemetry are
+  switched off. Your own app's use of Hugging Face is left as it is (ShiftLens does not switch your
+  program offline).
 
 Nothing else. There is no registration, no API key and no request to ShiftLens's servers.
+
+This is tested on every change to the SDK (`.github/workflows/local-network.yml`): a fresh
+`pip install "shiftlens[local]"` and `shiftlens local setup`, then a real run (learning, an
+incident, its alert, your app's `track` and exit) in a network namespace with only loopback, under
+`strace`, which records every connection the program makes, including from native code. The only
+connections allowed are to the alert receiver; the test fails on any other. The check is in the
+repository, `scripts/local_network_probe.py`, if you want to run it on your own machine.
 
 ## Where the data is
 
