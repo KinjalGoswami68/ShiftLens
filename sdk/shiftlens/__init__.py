@@ -23,7 +23,7 @@ is used by the server for a spot-check and never stored.
 import atexit, json, os, queue, socket, sys, threading, time, urllib.error, urllib.request, uuid
 from pathlib import Path
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"
 APP_URL = "https://shiftlens.pages.dev/app/"
 MAX_QUEUE = 1000          # answers waiting to be sent; beyond this they are dropped and counted
 CONTEXT_MAX = 8000        # characters of context sent per answer
