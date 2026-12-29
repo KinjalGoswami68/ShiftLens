@@ -160,10 +160,10 @@ function IncidentShot() {
 const CATCHES = [
   "A prompt change, when you set prompt_version: caught within the first 10 answers.",
   "A model swap: caught by the 30-answer check.",
-  "A change with no version label: caught after 14 to 55 answers in our tests. With prompt_version set, within 10.",
+  "With prompt_version set, our tests catch a change within 10 answers. We're re-measuring the rest "
+    + "(changes with no version label, and false alarms) after fixing how our tests replay time.",
 ];
 const MISSES = [
-  "False alarms: in our tests, about 1 in 7 runs on normal traffic raised a false incident.",
   "A change in what users ask about: it notices, but can't name the cause.",
   "A change during the first 30 answers: it's still learning, so the change can become part of normal.",
   "Wrong facts: change detection doesn't check facts. Spot-checks catch some when you send your documents.",
