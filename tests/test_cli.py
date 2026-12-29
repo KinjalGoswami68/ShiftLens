@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "sdk"))
 sys.path.insert(0, str(ROOT / "tests"))
 from test_local_alerts import Receiver, Sent, open_incident  # noqa: E402
-from test_local_mode import Clock, Home  # noqa: E402
+from test_local_mode import Clock, Home, fake_embed  # noqa: E402
 
 
 class Cli(Home):
@@ -58,6 +58,42 @@ class Cli(Home):
         code, text = self.run_cli("incident", "9")
         self.assertEqual(code, 1)
         self.assertIn("See the list: shiftlens incidents", text)
+
+    def test_worse_reopen_then_quiet_shows_resolved_and_why_no_message(self):
+        """A worse reopen can use the last of the 3 messages (owner's decision, 28 Dec 2026): when the
+        incident then goes quiet, the terminal still shows it resolved, and says why no 'resolved'
+        message went out."""
+        clock, send = Clock(), Sent(where="slack")
+        L = self.local.Local("bot", embed=fake_embed, clock=clock, log=lambda *a: None, send=send)
+        L.try_lock()
+        for i in range(80):
+            L.put({"prompt": "Where is my order?", "response": f"It ships soon, order {i}.", "request_id": f"n{i}"})
+            L.process_pending(); clock.t += timedelta(minutes=3)
+        with L.store.transaction():
+            L.store.save_incident(L.bot_id, {
+                "id": None, "status": "resolved", "severity": 2, "opened_at": clock.t - timedelta(minutes=50),
+                "last_signal_at": clock.t - timedelta(minutes=40), "closed_at": clock.t - timedelta(minutes=10),
+                "flapping": False, "reopen_count": 0, "signal_count": 3, "reasons": ["answers drifting from normal"],
+                "slack_messages": 2})
+        for i in range(6):
+            L.put({"prompt": "Where is my order?", "response": "", "status": "error", "request_id": f"e{i}"})
+            L.process_pending(); clock.t += timedelta(seconds=20)
+        L.deliver()
+        clock.t += timedelta(minutes=31)
+        self.assertEqual(L.sweep(), 1)
+        L.deliver()
+        self.assertEqual([t for t, e in send.calls if "resolved:" in t], [])      # the cap: no 'resolved' message
+        L.release(); L.store.close()
+        code, text = self.run_cli("incidents")
+        self.assertEqual(code, 0, text)
+        self.assertIn("resolved", text.splitlines()[2])
+        self.assertNotIn("OPEN", text)
+        code, text = self.run_cli("incident", "1")
+        self.assertEqual(code, 0, text)
+        for part in ("Status: resolved, severity high (SEV1)", "It was resolved and opened again 1 time.",
+                     "escalated: sent to Slack",
+                     "resolved: not sent, because an incident sends at most 3 messages and this one had used them all."):
+            self.assertIn(part, text)
 
     def test_note_not_written_yet_says_how_to_get_it(self):
         self.bot(deliver=False)

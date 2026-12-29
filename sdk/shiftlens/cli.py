@@ -24,7 +24,7 @@ from . import local as _local
 
 SEVERITY = {1: "high", 2: "medium", 3: "low"}
 SENT_TO = {"slack": "Slack", "discord": "Discord", "webhook": "your webhook", "stderr": "your app's error output"}
-ACTION = {"open": "opened", "escalate": "escalated", "resolve": "closed"}
+ACTION = {"open": "opened", "escalate": "escalated", "resolve": "resolved"}   # the words the messages use
 
 
 class Stop(Exception):
@@ -382,9 +382,9 @@ def cmd_incidents(args):
     out()
     for i, status, sev, opened, closed, reasons in rows:
         first = (json.loads(reasons) or ["-"])[0]
-        span = f"opened {when(opened)}" + (f", closed {when(closed)}" if closed else "")
-        state = "OPEN  " if status == "open" else "closed"
-        out(f"  #{i:<4} {state}  {SEVERITY.get(sev, sev):<6}  {span}")
+        span = f"opened {when(opened)}" + (f", resolved {when(closed)}" if closed else "")
+        state = "OPEN" if status == "open" else "resolved"
+        out(f"  #{i:<4} {state:<8}  {SEVERITY.get(sev, sev):<6}  {span}")
         out(f"         {first[:110]}")
     if total > len(rows):
         out(f"\n  ...and {total - len(rows)} older. Show more with --last {total}.")
@@ -403,12 +403,12 @@ def cmd_incident(args):
     if not inc:
         raise Stop(f'There is no incident #{args.number} for "{name}". See the list: shiftlens incidents')
     out(f"Incident #{inc['id']}: {name}")
-    out(f"Status: {'open' if inc['status'] == 'open' else 'closed'}, severity {SEVERITY.get(inc['severity'])} "
+    out(f"Status: {'open' if inc['status'] == 'open' else 'resolved'}, severity {SEVERITY.get(inc['severity'])} "
         f"(SEV{inc['severity']})")
     out(f"Opened: {when(inc['opened_at'])}    Last sign of trouble: {when(inc['last_signal_at'])}"
-        + (f"    Closed: {when(inc['closed_at'])}" if inc["closed_at"] else ""))
+        + (f"    Resolved: {when(inc['closed_at'])}" if inc["closed_at"] else ""))
     if inc["reopen_count"]:
-        out(f"It closed and opened again {n_of(inc['reopen_count'], 'time')}.")
+        out(f"It was resolved and opened again {n_of(inc['reopen_count'], 'time')}.")
     out()
     out("What ShiftLens saw:")
     for r in inc["reasons"]:
@@ -444,6 +444,12 @@ def cmd_incident(args):
         else:
             out(f"  {label}: waiting, due {when(due)}; it goes out while your app runs, or run: "
                 f'shiftlens local run "{name}"')
+    if inc["status"] != "open" and not any(m[0] == "resolve" for m in msgs):
+        from .engine import incidents
+        if inc["slack_messages"] >= incidents.MAX_SLACK:
+            # a worse reopen can use the last of the 3 messages (owner's decision, 28 Dec 2026)
+            out(f"  resolved: not sent, because an incident sends at most {incidents.MAX_SLACK} messages and this one "
+                f"had used them all. It was resolved {when(inc['closed_at'])}.")
     L.store.close()
 
 

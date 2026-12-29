@@ -53,6 +53,20 @@ class StatePerBot(Home):
             pass
         self.assertEqual(self.pipeline.cache_key(PgLike(), 12), (None, 12))
 
+    def test_a_new_in_memory_store_never_reuses_a_dead_ones_key(self):
+        """In-memory stores were keyed by id(store); Python reuses ids after garbage collection, so a new
+        store could pick up a closed one's cached state."""
+        import gc
+        from shiftlens.engine.sqlite_store import SqliteStore
+        scopes = []
+        for _ in range(50):
+            s = SqliteStore(":memory:", log=lambda *a: None)
+            scopes.append(s.cache_scope)
+            s.close()
+            del s
+            gc.collect()
+        self.assertEqual(len(set(scopes)), 50)
+
 
 class RebuildOnTheAnswersClock(Home):
     def test_state_is_rebuilt_after_an_hour_of_simulated_time(self):

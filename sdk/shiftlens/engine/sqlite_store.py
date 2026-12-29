@@ -20,6 +20,7 @@ Concurrency: WAL journal and a 5 s busy timeout. Each answer is one short write 
 (`with store.transaction():`). Which process runs the detection is decided by the runner lock
 in local mode (L3), not here.
 """
+import itertools
 import json
 import os
 import shutil
@@ -205,14 +206,19 @@ def migrate(conn, path=None, log=print):
     return applied
 
 
+_MEMORY_SEQ = itertools.count(1)
+
+
 class SqliteStore:
     """`path`: the file (":memory:" for tests). `clock`: returns the current UTC datetime; a
     replay passes a simulated clock, everything else uses the real one."""
 
     def __init__(self, path, clock=None, log=print):
         self.path = path
-        # the state cache's scope (pipeline.cache_key): this file, or this in-memory database only
-        self.cache_scope = ("sqlite", os.path.abspath(path) if path != ":memory:" else f":memory:{id(self)}")
+        # the state cache's scope (pipeline.cache_key): this file, or this in-memory database only. A counter,
+        # not id(self): Python reuses ids after a store is garbage collected, and a new in-memory store must
+        # never pick up a dead one's cached state.
+        self.cache_scope = ("sqlite", os.path.abspath(path) if path != ":memory:" else f":memory:{next(_MEMORY_SEQ)}")
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.conn = sqlite3.connect(path, timeout=5, isolation_level=None, check_same_thread=False)
         self.conn.execute("PRAGMA busy_timeout = 5000")
