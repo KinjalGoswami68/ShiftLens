@@ -21,12 +21,9 @@ Errors are returned as a short reason for the owner ("address is not public"); t
 secret and the resolved address are never logged.
 """
 
-import hashlib
-import hmac
 import ipaddress
 import json
 import re
-import secrets
 import socket
 import time
 import uuid
@@ -34,6 +31,9 @@ from urllib.parse import urlsplit
 
 import certifi
 import urllib3
+
+import _engine_path  # noqa: F401
+from shiftlens.engine.notify import new_secret, sign  # noqa: F401  moved word for word (phase 33, L3b)
 
 MAX_URL = 500
 READ_LIMIT = 4096
@@ -53,15 +53,6 @@ EXTRA_BLOCKED = [ipaddress.ip_network(n) for n in (
 
 class Refused(Exception):
     """The URL or its address is not allowed. str(e) is safe to show the owner."""
-
-
-def new_secret():
-    return "whsec_" + secrets.token_urlsafe(32)
-
-
-def sign(secret, timestamp, body):
-    mac = hmac.new(secret.encode(), f"{timestamp}.".encode() + body, hashlib.sha256).hexdigest()
-    return f"v1={mac}"
 
 
 def check_url(url):

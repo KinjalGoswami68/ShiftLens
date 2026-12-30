@@ -1,0 +1,314 @@
+{
+ "shuffles": 30,
+ "seeds": [
+  1,
+  2,
+  3
+ ],
+ "results": [
+  {
+   "option": "current rules",
+   "what": "a: rules before 28 Dec (delay 24 h, drift threshold 5)",
+   "normal": {
+    "1": {
+     "bots": 90,
+     "bots_with_false_incident": 53,
+     "false_incidents": 114,
+     "answers_after_ready": 29730,
+     "reasons": {
+      "answers drifting from normal": 114
+     }
+    },
+    "7": {
+     "bots": 90,
+     "bots_with_false_incident": 53,
+     "false_incidents": 119,
+     "answers_after_ready": 29950,
+     "reasons": {
+      "answers drifting from normal": 118,
+      "5 flagged answers in 30 min (17% vs usual 3%)": 1
+     }
+    }
+   },
+   "changes": {
+    "prompt_change": {
+     "1": [
+      10,
+      10,
+      10
+     ],
+     "7": [
+      10,
+      8,
+      6
+     ]
+    },
+    "model_swap": {
+     "1": [
+      30,
+      30,
+      30
+     ],
+     "7": [
+      30,
+      28,
+      30
+     ]
+    },
+    "topic_shift": {
+     "1": [
+      12,
+      5,
+      4
+     ],
+     "7": [
+      4,
+      3,
+      3
+     ]
+    },
+    "silent_change": {
+     "1": [
+      null,
+      null,
+      41
+     ],
+     "7": [
+      29,
+      8,
+      6
+     ]
+    },
+    "double_change": {
+     "1": [
+      10,
+      10,
+      10
+     ],
+     "7": [
+      9,
+      9,
+      10
+     ]
+    },
+    "slow_drift": {
+     "1": [
+      29,
+      7,
+      25
+     ],
+     "7": [
+      15,
+      7,
+      25
+     ]
+    }
+   }
+  },
+  {
+   "option": "delay 6 h + drift threshold 10",
+   "what": "b: live now (delay 6 h, drift threshold 10)",
+   "normal": {
+    "1": {
+     "bots": 90,
+     "bots_with_false_incident": 11,
+     "false_incidents": 13,
+     "answers_after_ready": 29730,
+     "reasons": {
+      "answers drifting from normal": 11,
+      "5 flagged answers in 30 min (17% vs usual 5%)": 1,
+      "5 flagged answers in 30 min (26% vs usual 5%)": 1
+     }
+    },
+    "7": {
+     "bots": 90,
+     "bots_with_false_incident": 9,
+     "false_incidents": 11,
+     "answers_after_ready": 29950,
+     "reasons": {
+      "answers drifting from normal": 8,
+      "5 flagged answers in 30 min (17% vs usual 4%)": 1,
+      "5 flagged answers in 30 min (17% vs usual 3%)": 1,
+      "5 flagged answers in 30 min (17% vs usual 5%)": 1
+     }
+    }
+   },
+   "changes": {
+    "prompt_change": {
+     "1": [
+      10,
+      10,
+      10
+     ],
+     "7": [
+      10,
+      10,
+      10
+     ]
+    },
+    "model_swap": {
+     "1": [
+      30,
+      30,
+      30
+     ],
+     "7": [
+      30,
+      30,
+      30
+     ]
+    },
+    "topic_shift": {
+     "1": [
+      7,
+      4,
+      4
+     ],
+     "7": [
+      7,
+      4,
+      4
+     ]
+    },
+    "silent_change": {
+     "1": [
+      39,
+      15,
+      16
+     ],
+     "7": [
+      35,
+      16,
+      13
+     ]
+    },
+    "double_change": {
+     "1": [
+      10,
+      10,
+      10
+     ],
+     "7": [
+      10,
+      10,
+      10
+     ]
+    },
+    "slow_drift": {
+     "1": [
+      29,
+      10,
+      25
+     ],
+     "7": [
+      29,
+      21,
+      25
+     ]
+    }
+   }
+  },
+  {
+   "option": "unseen calibration + delay 6 h",
+   "what": "c: drift measured on unseen answers + delay 6 h (drift threshold 5)",
+   "normal": {
+    "1": {
+     "bots": 90,
+     "bots_with_false_incident": 16,
+     "false_incidents": 20,
+     "answers_after_ready": 29730,
+     "reasons": {
+      "answers drifting from normal": 19,
+      "5 flagged answers in 30 min (17% vs usual 5%)": 1
+     }
+    },
+    "7": {
+     "bots": 90,
+     "bots_with_false_incident": 14,
+     "false_incidents": 22,
+     "answers_after_ready": 29950,
+     "reasons": {
+      "answers drifting from normal": 19,
+      "5 flagged answers in 30 min (17% vs usual 4%)": 1,
+      "5 flagged answers in 30 min (17% vs usual 3%)": 1,
+      "5 flagged answers in 30 min (17% vs usual 5%)": 1
+     }
+    }
+   },
+   "changes": {
+    "prompt_change": {
+     "1": [
+      10,
+      10,
+      10
+     ],
+     "7": [
+      10,
+      10,
+      10
+     ]
+    },
+    "model_swap": {
+     "1": [
+      30,
+      30,
+      30
+     ],
+     "7": [
+      30,
+      30,
+      30
+     ]
+    },
+    "topic_shift": {
+     "1": [
+      4,
+      3,
+      4
+     ],
+     "7": [
+      4,
+      3,
+      4
+     ]
+    },
+    "silent_change": {
+     "1": [
+      39,
+      11,
+      22
+     ],
+     "7": [
+      37,
+      18,
+      22
+     ]
+    },
+    "double_change": {
+     "1": [
+      10,
+      10,
+      10
+     ],
+     "7": [
+      10,
+      10,
+      10
+     ]
+    },
+    "slow_drift": {
+     "1": [
+      25,
+      7,
+      25
+     ],
+     "7": [
+      15,
+      7,
+      25
+     ]
+    }
+   }
+  }
+ ]
+}

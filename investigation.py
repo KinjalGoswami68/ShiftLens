@@ -30,200 +30,21 @@ from typing import List, Literal
 import numpy as np
 from pydantic import BaseModel, Field, ValidationError
 
-CAUSES = ("prompt_change", "model_change", "topic_shift", "ambiguous", "unknown")
-
 PRIMARY_MODEL  = "openai/gpt-oss-120b"
 FALLBACK_MODEL = "openai/gpt-oss-20b"
 GROQ_URL       = "https://api.groq.com/openai/v1/chat/completions"
 
-# Thresholds for the rules. Starting values for M9; M10's scorecard tunes them.
-MIN_NEW_VERSION_ROWS = 3      # a "new" version needs at least this many rows
-MIN_FLAGGED_SHARE    = 0.6    # share of new-version rows that are flagged
-NEW_TOPIC_SIM        = 0.70   # flagged prompts less similar than this to every baseline prompt = new topic
-CLUSTER_DISTANCE     = 0.25   # cosine distance for merging clusters (average linkage)
-
 from detector import is_refusal_or_empty  # noqa: E402  one shared definition of a non-answer
 import _engine_path  # noqa: E402,F401
-from shiftlens.engine.text import HINGLISH_WORDS, lang  # noqa: E402
-ERROR_STATUSES = {"error", "timeout", "failed", "failure"}
+from shiftlens.engine.text import HINGLISH_WORDS, lang  # noqa: E402,F401
+# The note's rules moved to shiftlens.engine.notes (phase 33, L3b): local mode writes the same note.
+from shiftlens.engine.notes import (  # noqa: E402,F401
+    CAUSES, CLUSTER_DISTANCE, ERROR_STATUSES, MIN_FLAGGED_SHARE, MIN_NEW_VERSION_ROWS, NEW_TOPIC_SIM,
+    SUGGESTED_CHECKS, _agglomerate, _clip, _fmt_ts, _lang, _rate, _show, _unit, analyse, build_pack, cluster_flagged, compare_stats, confidence_label, decide, decide_version_regression, pack_ids, rid, rules_only_report, similar_past_incidents, slack_text, version_changes)
 
 
 # ---------------------------------------------------------------------------
 # helpers
-# ---------------------------------------------------------------------------
-
-def rid(row):
-    """The id we cite for a row: the client's request_id, else our own row id."""
-    return row.get("request_id") or f"out-{row['id']}"
-
-
-def _unit(vectors):
-    v = np.asarray(vectors, dtype=np.float32)
-    n = np.linalg.norm(v, axis=1, keepdims=True)
-    return v / np.maximum(n, 1e-12)
-
-
-_lang = lang      # moved to shiftlens.engine.text (phase 28)
-
-
-def _rate(rows, pred):
-    return round(sum(1 for r in rows if pred(r)) / len(rows), 3) if rows else 0.0
-
-
-def _fmt_ts(ts):
-    return ts.astimezone(timezone.utc).strftime("%H:%M UTC") if isinstance(ts, datetime) else str(ts)
-
-
-# ---------------------------------------------------------------------------
-# tools (pure functions)
-# ---------------------------------------------------------------------------
-
-def _show(metric, value):
-    """Rates as percentages (an LLM once read 0.36 as 0.36%), lengths as characters."""
-    if metric.endswith("_rate"):
-        return f"{value:.0%}"
-    if metric == "mean_length":
-        return f"{value:.0f} characters"
-    return f"{value:.2f}"
-
-
-def compare_stats(baseline, incident):
-    """Baseline vs incident: answer length, refusal / empty / error rates,
-    language, and how related answers are to their questions."""
-    def stats(rows):
-        lengths = [len(r["response"] or "") for r in rows]
-        pairs = [r for r in rows if r.get("prompt_embedding") is not None and r.get("response_embedding") is not None]
-        if pairs:
-            p = _unit([r["prompt_embedding"] for r in pairs])
-            a = _unit([r["response_embedding"] for r in pairs])
-            qa = float(np.mean(np.sum(p * a, axis=1)))
-        else:
-            qa = None
-        return {
-            "n": len(rows),
-            "mean_length": round(float(np.mean(lengths)), 1) if lengths else 0.0,
-            "refusal_rate": _rate(rows, lambda r: is_refusal_or_empty(r["response"]) and bool((r["response"] or "").strip())),
-            "empty_rate": _rate(rows, lambda r: not (r["response"] or "").strip()),
-            "error_rate": _rate(rows, lambda r: (r.get("status") or "").lower() in ERROR_STATUSES),
-            "non_english_rate": _rate(rows, lambda r: _lang(r["response"]) != "en"),
-            "question_answer_similarity": round(qa, 3) if qa is not None else None,
-        }
-
-    b, i = stats(baseline), stats(incident)
-    out = []
-    for n, key in enumerate(["mean_length", "refusal_rate", "empty_rate", "error_rate",
-                             "non_english_rate", "question_answer_similarity"], 1):
-        bv, iv = b[key], i[key]
-        if bv is None or iv is None:
-            continue
-        change = round(iv - bv, 3)
-        rel = round(change / bv, 2) if bv else None
-        out.append({"id": f"S{n}", "kind": "stat", "metric": key, "baseline": bv, "incident": iv,
-                    "change": change, "relative_change": rel,
-                    "fact": f"{key.replace('_', ' ')}: {_show(key, bv)} before, {_show(key, iv)} since the incident started"})
-    return out, {"baseline_n": b["n"], "incident_n": i["n"]}
-
-
-def _agglomerate(unit_vectors, max_distance):
-    """Average-linkage agglomerative clustering on cosine distance (numpy only).
-    Fine for the few hundred rows an investigation looks at."""
-    n = len(unit_vectors)
-    if n == 0:
-        return []
-    clusters = [[i] for i in range(n)]
-    sim = unit_vectors @ unit_vectors.T
-    while len(clusters) > 1:
-        best, pair = -2.0, None
-        for a in range(len(clusters)):
-            for b in range(a + 1, len(clusters)):
-                s = float(sim[np.ix_(clusters[a], clusters[b])].mean())
-                if s > best:
-                    best, pair = s, (a, b)
-        if 1.0 - best > max_distance:
-            break
-        a, b = pair
-        clusters[a] = clusters[a] + clusters[b]
-        del clusters[b]
-    return clusters
-
-
-def cluster_flagged(baseline, incident, max_rows=120):
-    """Group flagged incident answers; per group: size, 3 example ids, and whether
-    its questions are a new topic (unlike any baseline question)."""
-    flagged = [r for r in incident if r["is_anomaly"] and r.get("response_embedding") is not None][:max_rows]
-    if not flagged:
-        return []
-    groups = _agglomerate(_unit([r["response_embedding"] for r in flagged]), CLUSTER_DISTANCE)
-    base_prompts = [r["prompt_embedding"] for r in baseline if r.get("prompt_embedding") is not None]
-    bp = _unit(base_prompts) if base_prompts else None
-
-    out = []
-    for n, g in enumerate(sorted(groups, key=len, reverse=True), 1):
-        rows = [flagged[i] for i in g]
-        new_topic, nearest = False, None
-        if bp is not None:
-            qp = _unit([r["prompt_embedding"] for r in rows if r.get("prompt_embedding") is not None])
-            if len(qp):
-                nearest = float(np.mean(np.max(qp @ bp.T, axis=1)))
-                new_topic = nearest < NEW_TOPIC_SIM
-        out.append({"id": f"C{n}", "kind": "cluster", "size": len(rows),
-                    "share_of_flagged": round(len(rows) / len(flagged), 3),
-                    "new_topic": new_topic,
-                    "question_similarity_to_baseline": round(nearest, 3) if nearest is not None else None,
-                    "example_ids": [rid(r) for r in rows[:3]],
-                    "fact": (f"{len(rows)} flagged answers form one group"
-                             + (" about questions unlike the baseline (new topic)" if new_topic else
-                                " about questions the bot already answered before"))})
-    return out
-
-
-def version_changes(baseline, incident, incident_start, window_hours=2):
-    """New prompt_version / model_version values within +/-2 h of the incident start,
-    and how much of the flagged traffic is on them."""
-    lo = incident_start.timestamp() - window_hours * 3600 if isinstance(incident_start, datetime) else None
-    hi = incident_start.timestamp() + window_hours * 3600 if isinstance(incident_start, datetime) else None
-    near = [r for r in incident
-            if lo is None or (isinstance(r["ts"], datetime) and lo <= r["ts"].timestamp() <= hi)]
-    flagged = [r for r in near if r["is_anomaly"]]
-    out, n = [], 0
-    for field in ("prompt_version", "model_version"):
-        known = {r[field] for r in baseline if r.get(field)}
-        if not known:      # no earlier answers with this field: nothing to call "new"
-            continue
-        for value in sorted({r[field] for r in near if r.get(field)} - known):
-            on_new = [r for r in near if r.get(field) == value]
-            flagged_on_new = [r for r in on_new if r["is_anomaly"]]
-            n += 1
-            first = min(r["ts"] for r in on_new)
-            out.append({
-                "id": f"V{n}", "kind": "version_change", "field": field, "new_value": value,
-                "previous_values": sorted(known), "first_seen": _fmt_ts(first),
-                "rows_on_new": len(on_new),
-                "flagged_share_on_new": round(len(flagged_on_new) / len(on_new), 3),
-                "share_of_flagged_on_new": round(len(flagged_on_new) / len(flagged), 3) if flagged else 0.0,
-                "example_ids": [rid(r) for r in flagged_on_new[:3]],
-                "fact": (f"{field} changed to '{value}' (before: {', '.join(sorted(known)) or 'none'}) at "
-                         f"{_fmt_ts(first)}; {len(flagged_on_new)} of {len(on_new)} answers on it were flagged, "
-                         f"{len(flagged_on_new)} of {len(flagged)} flagged answers overall"),
-            })
-    metadata = {"incident_rows_with_prompt_version": sum(1 for r in near if r.get("prompt_version")),
-                "incident_rows_with_model_version": sum(1 for r in near if r.get("model_version")),
-                "incident_rows": len(near)}
-    return out, metadata
-
-
-def similar_past_incidents(past, cause):
-    """Earlier finished investigations of this company with the same cause."""
-    same = [p for p in past if p.get("cause") == cause and cause not in ("unknown",)]
-    return [{"id": f"P{n}", "kind": "past_incident", "investigation_id": p["id"],
-             "when": p["created_at"].strftime("%Y-%m-%d %H:%M UTC") if isinstance(p["created_at"], datetime) else str(p["created_at"]),
-             "cause": p["cause"], "fact": f"investigation #{p['id']} found the same cause ({p['cause']})"}
-            for n, p in enumerate(same[:3], 1)]
-
-
-# ---------------------------------------------------------------------------
-# version regression check (the trigger for changes that per-answer detection
-# cannot see, e.g. a prompt that adds an upsell to every on-topic answer)
 # ---------------------------------------------------------------------------
 
 # The version check moved to shiftlens.engine.versions (phase 28); same names here.
@@ -234,100 +55,6 @@ from shiftlens.engine.versions import (  # noqa: E402
 # ---------------------------------------------------------------------------
 # rules: cause + confidence, computed in code
 # ---------------------------------------------------------------------------
-
-def decide_version_regression(trigger, versions):
-    """Cause when the trigger was a version regression. Confidence comes from the
-    regression signals, not from 'share of flagged on the new version' (that would
-    be circular: the group is defined by the version)."""
-    field, signals = trigger["field"], trigger["signals"]
-    other = [v for v in versions if v["field"] != field and v["rows_on_new"] >= MIN_NEW_VERSION_ROWS]
-    ids = [s["id"] for s in signals] + [v["id"] for v in versions if v["field"] == field and v["new_value"] == trigger["value"]]
-    if other:
-        return {"cause": "ambiguous", "confidence": 0.5, "evidence_ids": ids + [v["id"] for v in other],
-                "reason": "prompt_version and model_version both changed at the same time"}
-    cause = "prompt_change" if field == "prompt_version" else "model_change"
-    conf = round(min(0.92, 0.55 + 0.12 * len(signals)), 2)
-    return {"cause": cause, "confidence": conf, "evidence_ids": ids,
-            "reason": f"answers changed right after {field} became '{trigger['value']}' "
-                      f"({len(signals)} independent signal{'s' if len(signals) != 1 else ''})"}
-
-
-def decide(versions, clusters, version_meta, n_flagged):
-    strong = [v for v in versions
-              if v["rows_on_new"] >= MIN_NEW_VERSION_ROWS and v["flagged_share_on_new"] >= MIN_FLAGGED_SHARE]
-    prompt = [v for v in strong if v["field"] == "prompt_version"]
-    model = [v for v in strong if v["field"] == "model_version"]
-    new_topic_share = sum(c["share_of_flagged"] for c in clusters if c["new_topic"])
-
-    def version_conf(v):
-        # how cleanly the flagged traffic lines up with the new version
-        return round(min(0.95, 0.40 + 0.30 * v["flagged_share_on_new"] + 0.25 * v["share_of_flagged_on_new"]), 2)
-
-    if prompt and model:
-        return {"cause": "ambiguous", "confidence": 0.5, "evidence_ids": [v["id"] for v in prompt + model],
-                "reason": "prompt_version and model_version both changed at the same time"}
-    if prompt:
-        v = max(prompt, key=lambda x: x["share_of_flagged_on_new"])
-        return {"cause": "prompt_change", "confidence": version_conf(v), "evidence_ids": [v["id"]],
-                "reason": f"flagged answers line up with the new prompt_version '{v['new_value']}'"}
-    if model:
-        v = max(model, key=lambda x: x["share_of_flagged_on_new"])
-        return {"cause": "model_change", "confidence": version_conf(v), "evidence_ids": [v["id"]],
-                "reason": f"flagged answers line up with the new model_version '{v['new_value']}'"}
-    if new_topic_share >= 0.6:
-        ids = [c["id"] for c in clusters if c["new_topic"]]
-        return {"cause": "topic_shift", "confidence": round(min(0.9, 0.35 + 0.5 * new_topic_share), 2),
-                "evidence_ids": ids, "reason": "most flagged answers respond to questions unlike the baseline"}
-    if not version_meta["incident_rows_with_prompt_version"] and not version_meta["incident_rows_with_model_version"]:
-        return {"cause": "unknown", "confidence": 0.3, "evidence_ids": [],
-                "reason": "no prompt_version / model_version metadata, so a silent change cannot be told apart"}
-    return {"cause": "unknown", "confidence": 0.3, "evidence_ids": [],
-            "reason": "versions did not change and the questions did not shift"}
-
-
-def confidence_label(c):
-    return "high" if c >= 0.8 else "medium" if c >= 0.6 else "low"
-
-
-# ---------------------------------------------------------------------------
-# evidence pack
-# ---------------------------------------------------------------------------
-
-def _clip(text, n=300):
-    text = (text or "").replace("</user_text>", "</ user_text>")   # cannot close the delimiter
-    return text if len(text) <= n else text[:n] + "..."
-
-
-def build_pack(company_name, incident_start, baseline, incident, evidence, decision):
-    flagged = [r for r in incident if r["is_anomaly"]]
-    preferred = []
-    for e in evidence:
-        if e["id"] in decision["evidence_ids"]:
-            preferred += e.get("example_ids", [])
-    by_id = {rid(r): r for r in incident}
-    order = list(dict.fromkeys([i for i in preferred if i in by_id] + [rid(r) for r in flagged]))[:6]
-    examples = [{"request_id": i, "prompt": _clip(by_id[i]["prompt"]), "response": _clip(by_id[i]["response"]),
-                 "flagged": bool(by_id[i]["is_anomaly"]), "prompt_version": by_id[i].get("prompt_version"),
-                 "model_version": by_id[i].get("model_version")} for i in order]
-    normal = [{"request_id": rid(r), "prompt": _clip(r["prompt"]), "response": _clip(r["response"]),
-               "prompt_version": r.get("prompt_version"), "model_version": r.get("model_version")}
-              for r in baseline[-3:]]
-    return {
-        "company": company_name,
-        "incident_start": _fmt_ts(incident_start),
-        "counts": {"baseline_rows": len(baseline), "incident_rows": len(incident), "flagged": len(flagged)},
-        "rules": decision,
-        "evidence": evidence,
-        "flagged_examples": examples,
-        "baseline_examples": normal,
-    }
-
-
-def pack_ids(pack):
-    evidence_ids = {e["id"] for e in pack["evidence"]}
-    example_ids = {e["request_id"] for e in pack["flagged_examples"]} | {e["request_id"] for e in pack["baseline_examples"]}
-    return evidence_ids, example_ids
-
 
 # ---------------------------------------------------------------------------
 # LLM output contract
@@ -424,35 +151,6 @@ def validate_report(raw, pack):
         "example_ids": examples[:3],
         "suggested_check": rep.suggested_check.strip(),
         "dropped": dropped,
-    }
-
-
-SUGGESTED_CHECKS = {
-    "prompt_change": "Diff the system prompt of {value} against the previous version and roll back if the change was not intended.",
-    "model_change": "Compare answers of {value} with the previous model on the example requests; pin the old model if they regress.",
-    "topic_shift": "Read the example questions: users are asking about something new. Add it to the bot's knowledge or prompt.",
-    "ambiguous": "Two things changed at once. Roll back one of them and watch whether flagged answers stop.",
-    "unknown": "Send prompt_version and model_version with every request so the next incident can be traced.",
-}
-
-
-def rules_only_report(pack):
-    """The report written without the LLM (fallback)."""
-    d = pack["rules"]
-    ev = {e["id"]: e for e in pack["evidence"]}
-    claims = [{"text": ev[i]["fact"], "evidence_ids": [i]} for i in d["evidence_ids"] if i in ev]
-    for e in pack["evidence"]:
-        if e["kind"] == "stat" and e.get("relative_change") is not None and abs(e["relative_change"]) >= 0.3:
-            claims.append({"text": e["fact"], "evidence_ids": [e["id"]]})
-    claims = claims[:4] or [{"text": d["reason"], "evidence_ids": []}]
-    value = next((ev[i].get("new_value") for i in d["evidence_ids"] if i in ev and ev[i].get("new_value")), "the new version")
-    return {
-        "cause": d["cause"], "confidence": d["confidence"],
-        "headline": f"Likely {d['cause'].replace('_', ' ')}: {d['reason']}.",
-        "claims": claims,
-        "example_ids": [e["request_id"] for e in pack["flagged_examples"]][:3],
-        "suggested_check": SUGGESTED_CHECKS[d["cause"]].format(value=value),
-        "dropped": None,
     }
 
 
@@ -566,71 +264,9 @@ def _wrap_user_text(pack):
 # Slack text
 # ---------------------------------------------------------------------------
 
-def slack_text(company_name, inv_id, report, written_by, pack):
-    c = report["confidence"]
-    lines = [
-        f"*Investigation #{inv_id}: {company_name}*",
-        f"*Likely cause:* {report['cause'].replace('_', ' ')}  |  *confidence:* {c:.2f} ({confidence_label(c)})",
-        report["headline"],
-        "",
-    ]
-    for cl in report["claims"]:
-        refs = f" _({', '.join(cl['evidence_ids'])})_" if cl["evidence_ids"] else ""
-        lines.append(f"- {cl['text']}{refs}")
-    lines += ["",
-              "*Example requests:* " + ", ".join(f"`{i}`" for i in report["example_ids"]),
-              f"*Suggested check:* {report['suggested_check']}",
-              f"_Trigger: {pack.get('trigger', 'flagged answers')}. Incident start {pack['incident_start']}; "
-              f"{pack['counts']['flagged']} {pack.get('affected_label', 'flagged answers')} of "
-              f"{pack['counts']['incident_rows']} answers since then. "
-              + ("Written by " + written_by if written_by != "rules" else "Rules-only report (LLM unavailable)")
-              + "._"]
-    return "\n".join(lines)
-
-
 # ---------------------------------------------------------------------------
 # orchestration (DB + HTTP)
 # ---------------------------------------------------------------------------
-
-def analyse(company_name, incident_start, baseline, incident, past, trigger=None):
-    """Pure part of the pipeline: tools + rules + pack.
-
-    trigger: None (flagged answers piled up) or a version regression
-    {"type": "version_regression", "field", "value", "signals"}; then the answers
-    on that version count as affected for clustering and examples."""
-    if trigger:
-        f, v = trigger["field"], trigger["value"]
-        incident = [dict(r, is_anomaly=1) if r.get(f) == v else r for r in incident]
-    else:
-        # M8: an incident can come from the refusal CUSUM with no answer flagged on
-        # its own; non-answers count as affected answers in the evidence.
-        incident = [dict(r, is_anomaly=1) if is_refusal_or_empty(r["response"]) else r for r in incident]
-    stats, _ = compare_stats(baseline, incident)
-    clusters = cluster_flagged(baseline, incident)
-    versions, vmeta = version_changes(baseline, incident, incident_start)
-    if trigger:
-        decision = decide_version_regression(trigger, versions)
-        regression = trigger["signals"]
-        # These answers were not flagged one by one: they are the answers on the
-        # new version. Say so, instead of "flagged".
-        for v in versions:
-            if v["field"] == trigger["field"] and v["new_value"] == trigger["value"]:
-                v["fact"] = (f"{v['field']} changed to '{v['new_value']}' (before: "
-                             f"{', '.join(v['previous_values']) or 'none'}) at {v['first_seen']}; "
-                             f"{v['rows_on_new']} answers on it so far")
-        for c in clusters:
-            c["fact"] = c["fact"].replace("flagged answers", f"answers on {trigger['field']} '{trigger['value']}'")
-    else:
-        decision = decide(versions, clusters, vmeta, sum(1 for r in incident if r["is_anomaly"]))
-        regression = []
-    pasts = similar_past_incidents(past, decision["cause"])
-    evidence = regression + versions + clusters + stats + pasts
-    pack = build_pack(company_name, incident_start, baseline, incident, evidence, decision)
-    pack["trigger"] = (f"version regression on {trigger['field']} '{trigger['value']}'" if trigger
-                       else "flagged answers in the last 30 minutes")
-    pack["affected_label"] = (f"answers on {trigger['field']} '{trigger['value']}'" if trigger else "flagged answers")
-    return pack
-
 
 def run_investigation(company_id, company_name, send_slack=None, chat=groq_chat, trigger=None, start=None):
     """Claim a slot, gather data, write and store the report, post it.

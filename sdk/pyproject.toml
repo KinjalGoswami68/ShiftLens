@@ -5,13 +5,21 @@ build-backend = "setuptools.build_meta"
 [project]
 # On PyPI as "shiftlens". Released by .github/workflows/publish-sdk.yml when a tag sdk-v<version> is pushed.
 name = "shiftlens"
-version = "0.2.1"
+version = "0.3.0"
 description = "Send chatbot prompts and responses to ShiftLens, which catches regressions and explains them."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
 authors = [{ name = "Kinjal Goswami" }]
 dependencies = []
+
+[project.optional-dependencies]
+# Local mode (pip install "shiftlens[local]"): the embedding model's libraries, Python 3.10 or newer.
+# Same fastembed line as the server (requirements.txt), so local and hosted answers get the same vectors.
+local = ["fastembed>=0.9.1,<0.10", "numpy>=1.21"]
+
+[project.scripts]
+shiftlens = "shiftlens.cli:main"
 
 [project.urls]
 Homepage = "https://shiftlens.pages.dev/"
@@ -20,4 +28,4 @@ Documentation = "https://github.com/KinjalGoswami68/ShiftLens/blob/main/sdk/READ
 Issues = "https://github.com/KinjalGoswami68/ShiftLens/issues"
 
 [tool.setuptools]
-packages = ["shiftlens"]
+packages = ["shiftlens", "shiftlens.engine"]

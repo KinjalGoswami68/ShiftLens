@@ -6,6 +6,7 @@ server decided for every answer, so a refactor can prove it changed nothing.
     python scripts/golden_replay.py --out after.json
     python scripts/golden_replay.py --compare before.json after.json
 
+    python scripts/golden_replay.py --stream drift --out drift.json  # stream 2: drift alarm, rolling delay
     python scripts/golden_replay.py --code base --out before.json   # replay another checkout's code
                                                                     # (CI: main's code vs the branch's)
 
@@ -109,6 +110,77 @@ def accepted(base_sha):
     return None
 
 
+def drift_stream():
+    """Stream 2 (simulated clock): 300 normal answers 5 minutes apart (25 hours), then 120 answers
+    5 minutes apart (10 hours) in which the upsell prompt's answers rise from 0% to 100%, no version
+    labels. It spans more than the 6-hour rolling delay and makes the distance drift alarm open an
+    incident, so changing the drift threshold or the delay changes its result."""
+    from datetime import datetime, timedelta, timezone
+    pool = lambda name: [json.loads(l) for l in open(ROOT / "fixtures" / "m10" / f"seed1_{name}.jsonl", encoding="utf-8") if l.strip()]
+    normal, upsell = pool("normal"), pool("prompt_v2")
+    t0 = datetime(2026, 11, 1, 3, 30, tzinfo=timezone.utc)
+    rows = [dict(prompt=r["prompt"], response=r["response"], request_id=f"n{i:03d}", ts=t0 + timedelta(minutes=5 * i))
+            for i, r in enumerate(normal[:300])]
+    t1, acc = rows[-1]["ts"], 0.0
+    for k in range(120):
+        acc += k / 119
+        if acc >= 1.0:
+            acc -= 1.0
+            r = upsell[k % 100]
+        else:
+            r = normal[300 + k % 100]
+        rows.append(dict(prompt=r["prompt"], response=r["response"], request_id=f"d{k:03d}", ts=t1 + timedelta(minutes=5 * (k + 1))))
+    return rows
+
+
+def run_drift(out_path, code=ROOT):
+    """Stream 2 through that checkout's engine pipeline on an in-memory SQLite store (the store CI
+    proves equal to Postgres) with a simulated clock."""
+    out_path = Path(out_path).resolve()
+    code = Path(code).resolve()
+    os.environ.pop("LEARNING_MIN_HOURS", None)          # production's readiness rule
+    sys.path.insert(0, str(code / "sdk"))
+    sys.path.insert(0, str(code))
+    os.chdir(code)
+    import embeddings
+    from shiftlens.engine import pipeline
+    from shiftlens.engine.sqlite_store import SqliteStore
+    rows = drift_stream()
+    texts = sorted({x for r in rows for x in (r["prompt"], r["response"])})
+    vec = dict(zip(texts, embeddings.embed(texts)))
+    clock = {"t": rows[0]["ts"]}
+    store = SqliteStore(":memory:", clock=lambda: clock["t"], log=lambda *a: None)
+    bot = store.create_bot("Golden replay bot (stream 2)")
+    pipeline._cache.clear()
+    results, messages = [], []
+    for r in rows:
+        clock["t"] = r["ts"]
+        meta = pipeline.make_meta(bot, r["request_id"])
+        meta["timestamp"] = r["ts"]
+        _, vectors = pipeline.prepare(r["prompt"], r["response"], meta, lambda t: [vec[x] for x in t])
+        with store.transaction():
+            out = pipeline.process_answer(store, bot, r["prompt"], r["response"], meta, vectors,
+                                          log=lambda *a: None, now=r["ts"])
+        inc = out["incident"]
+        results.append({"request_id": r["request_id"], "status": out["level"], "is_anomaly": bool(out["is_anomaly"]),
+                        "distance": None if out["distance"] is None else round(float(out["distance"]), 4),
+                        "drift_alert": bool(out["drift_alert"]), "quality_flags": meta["quality_flags"],
+                        "incident": None if not inc else {"id": inc["id"], "status": inc["status"], "severity": inc["severity"]},
+                        "learning_state": out["level"], "threshold": out["state"]["threshold"], "http": 200})
+        messages += out["incident_msgs"]
+    incs = [[x[0], x[1], json.loads(x[2]), x[3], x[4]] for x in store.conn.execute(
+        "SELECT status, severity, reasons, signal_count, slack_messages FROM incidents ORDER BY id")]
+    alerts = [list(x) for x in store.conn.execute("SELECT alert_type, message FROM alerts ORDER BY id")]
+    lr = store.get_learning(bot)
+    doc = {"stream": "drift (simulated clock)", "retries_after_503": 0, "answers": results, "incidents": incs,
+           "alerts": alerts, "messages": messages, "investigations_scheduled": 0,
+           "learning": {"state": lr["state"], "threshold": lr["threshold"]}}
+    out_path.write_text(json.dumps(doc, indent=1, default=str), encoding="utf-8")
+    first = next((i + 1 for i, x in enumerate(results) if x["drift_alert"]), None)
+    print(f"wrote {out_path}: {len(results)} answers, {len(incs)} incidents, drift alarm first at answer {first}, "
+          f"final state {doc['learning']}")
+
+
 def compare(a, b, base_sha=None):
     A, B = (json.loads(Path(p).read_text(encoding="utf-8")) for p in (a, b))
     resends = (A.get("retries_after_503", 0), B.get("retries_after_503", 0))
@@ -158,8 +230,13 @@ if __name__ == "__main__":
     ap.add_argument("--out")
     ap.add_argument("--compare", nargs=2)
     ap.add_argument("--code", default=str(ROOT), help="the checkout whose main.py is replayed")
+    ap.add_argument("--stream", choices=["ingest", "drift"], default="ingest",
+                    help="ingest: stream 1 through POST /ingest on Postgres; drift: stream 2 on a simulated clock")
     ap.add_argument("--base-sha", default=None, help="the base commit (to look up an accepted change)")
     args = ap.parse_args()
     if args.compare:
         sys.exit(0 if compare(*args.compare, base_sha=args.base_sha) else 1)
-    run(args.out, args.code)
+    if args.stream == "drift":
+        run_drift(args.out, args.code)
+    else:
+        run(args.out, args.code)

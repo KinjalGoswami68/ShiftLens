@@ -105,6 +105,7 @@ from alerts import send_slack_text
 import alerts as alert_send
 import _engine_path  # noqa: F401  (sdk/shiftlens/engine)
 from shiftlens.engine import pipeline as engine
+from shiftlens.engine import messages as engine_messages
 from pg_store import PgStore
 import safe_webhook
 import auth
@@ -347,7 +348,7 @@ async def database_unavailable(request: Request, exc: psycopg2.OperationalError)
 # ---------------------------------------------------------------------------
 # Baseline state, distance, drift, version check and incident step live in
 # shiftlens.engine.pipeline (phase 28, L1): the same code runs in local mode.
-_cache = engine._cache          # company_id -> state dict; cleared after imports and key changes
+_cache = engine._cache          # (None, company_id) -> state dict (engine.cache_key); engine.forget clears one
 _public_state = engine.public_state
 
 
@@ -491,7 +492,7 @@ class ImportBody(BaseModel):
 def _after_import(company_id):
     """Re-assess learning on the imported answers (may make the bot ready -> baseline review)."""
     try:
-        _cache.pop(company_id, None)
+        engine.forget(company_id)
         with connection() as conn:
             _build_state(conn, company_id)
     except Exception as e:
@@ -684,21 +685,7 @@ def _ingest_core(company, data, after_save=None):
     quality    = data.quality_score   # optional, display only
     company_id = company["id"]
     meta       = _meta(data, company_id)
-    meta["is_nonanswer"] = is_refusal_or_empty(response)
-    # Phase 25: an empty answer or a failed call (status error/timeout/failed) is stored and
-    # counted (day-1 flags, incident rules), but never embedded, never compared with the
-    # baseline and never part of it (database.accepted_rows), and never spot-checked.
-    failed_call = not response or (meta["status"] or "") in HARD_STATUSES
-    if failed_call:
-        prompt_vector = response_vector = None
-        meta["qa_relevance"] = None
-        meta["quality_flags"] = day1.check(prompt, response, None, meta["status"])
-    else:
-        prompt_vector, response_vector = embed([prompt, response])
-        # M14 day-1 checks: no baseline needed (both vectors are L2-normalised, so dot = cosine)
-        meta["qa_relevance"] = round(float(np.dot(prompt_vector, response_vector)), 4)
-        meta["quality_flags"] = day1.check(prompt, response, meta["qa_relevance"], meta["status"])
-    meta["source"] = "live"
+    failed_call, (prompt_vector, response_vector) = engine.prepare(prompt, response, meta, embed)
 
     with connection() as conn:
         r = engine.process_answer(PgStore(conn), company_id, prompt, response, meta, (prompt_vector, response_vector),
@@ -726,7 +713,8 @@ def _ingest_core(company, data, after_save=None):
             _schedule_investigation(company_id, company["company_name"], trigger=version_trigger,
                                     incident=incident)
         else:   # not ready yet: no baseline to investigate against, the reasons say what is wrong
-            _notify(company_id, _incident_text(company["company_name"], incident, action),
+            note = engine_messages.NOTE_LEARNING if action == "open" else None
+            _notify(company_id, _incident_text(company["company_name"], incident, action, note=note),
                     _incident_event(company["company_name"], incident, action))
 
     return {
@@ -844,19 +832,9 @@ def run_detail(run_id: int, x_api_key: Optional[str] = Header(None)):
 
 
 def _meta(data, company_id):
-    """Optional metadata from the request, cleaned. session_id is never stored:
-    only SHA-256 of company id + session id, so it cannot be matched across companies."""
-    clean = lambda v: (v.strip() or None) if isinstance(v, str) else v
-    session = clean(data.session_id)
-    status  = clean(data.status)
-    return {
-        "request_id"    : clean(data.request_id),
-        "prompt_version": clean(data.prompt_version),
-        "model_version" : clean(data.model_version),
-        "status"        : status.lower() if status else None,
-        "latency_ms"    : data.latency_ms,
-        "session_hash"  : hashlib.sha256(f"{company_id}:{session}".encode()).hexdigest() if session else None,
-    }
+    """The request's optional metadata, cleaned (shiftlens.engine.pipeline.make_meta)."""
+    return engine.make_meta(company_id, data.request_id, data.prompt_version, data.model_version,
+                            data.status, data.latency_ms, data.session_id)
 
 
 # ---------------------------------------------------------------------------
@@ -977,36 +955,11 @@ APP_INCIDENT_URL = os.environ.get("APP_URL", "https://shiftlens.pages.dev/app/")
 
 
 def _incident_event(company_name, inc, action, result=None):
-    """Structured fields of an incident message for the plain webhook (docs/API.md)."""
-    kind = {"open": "incident.opened", "escalate": "incident.escalated", "resolve": "incident.resolved"}[action]
-    iso = lambda t: t.isoformat(timespec="seconds") if t else None
-    event = {"type": kind, "bot_name": company_name, "incident": {
-        "id": inc["id"], "severity": SEV_LABEL[inc["severity"]], "status": inc["status"],
-        "reasons": list(inc["reasons"]), "opened_at": iso(inc["opened_at"]), "closed_at": iso(inc.get("closed_at")),
-        "flapping": bool(inc.get("flapping")), "url": APP_INCIDENT_URL.format(id=inc["id"])}}
-    if result and result.get("report"):
-        r = result["report"]
-        event["note"] = {"investigation_id": result.get("id"), "cause": r.get("cause"),
-                         "confidence": r.get("confidence"), "headline": r.get("headline"),
-                         "claims": [{"text": c.get("text"), "evidence_ids": c.get("evidence_ids", [])}
-                                    for c in r.get("claims", [])],
-                         "example_request_ids": r.get("example_ids", []),
-                         "suggested_check": r.get("suggested_check"), "written_by": result.get("written_by")}
-    return event
+    """Structured fields of an incident message for the plain webhook (shiftlens.engine.messages)."""
+    return engine_messages.incident_event(company_name, inc, action, result, url_template=APP_INCIDENT_URL)
 
 
-def _incident_text(company_name, inc, action, note=None):
-    sev = SEV_LABEL[inc["severity"]]
-    reasons = "\n".join(f"- {r}" for r in inc["reasons"][:5])
-    if action == "open":
-        head = f"*Incident #{inc['id']} opened ({sev}): {company_name}*\n{reasons}"
-        return head + ("\n\n" + note if note else "\n\n_No investigation note (daily cap reached or disabled)._")
-    if action == "escalate":
-        return f"*Incident #{inc['id']} escalated to {sev}: {company_name}*\n{reasons}"
-    minutes = int((inc["closed_at"] - inc["opened_at"]).total_seconds() // 60)
-    flap = f" It reopened {inc['reopen_count']} time(s) (flapping)." if inc["flapping"] else ""
-    return (f"*Incident #{inc['id']} resolved: {company_name}*\nNo new signal for {incidents.QUIET_MINUTES} min; "
-            f"open for {minutes} min, worst {sev}.{flap}")
+_incident_text = engine_messages.incident_text     # the same words in local mode
 
 
 def _incident_sweeper():
@@ -1040,7 +993,7 @@ def delete_my_company(x_api_key: Optional[str] = Header(None)):
     with connection() as conn:
         company = _company_or_401(conn, x_api_key)
         counts  = delete_company(conn, company["id"])
-    _cache.pop(company["id"], None)
+    engine.forget(company["id"])
     return {"deleted": company["company_name"], "company_id": company["id"], "rows": counts}
 
 
@@ -1697,7 +1650,7 @@ def me_delete_bot(bot_id: int, request: Request, authorization: Optional[str] = 
     with connection(scope=_user_scope(user)) as conn:
         counts = delete_company(conn, bot["id"])
         add_account_event(conn, user.id, "bot_deleted", bot["id"], {"rows": sum(counts.values())})
-    _cache.pop(bot["id"], None)
+    engine.forget(bot["id"])
     _webhooks.pop(bot["id"], None)
     return {"deleted": True, "bot_id": bot["id"], "rows": counts}
 

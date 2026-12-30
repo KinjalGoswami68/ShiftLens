@@ -17,7 +17,9 @@ Severity: SEV1 hard failures, or >= SEV1_SHARE of the last 30 min's answers flag
 or non-answers (with >= SEV1_MIN_ANSWERS answers); SEV2 a CUSUM alarm or version
 regression; SEV3 the flagged-rate rule alone. Lower number = worse.
 Closing: no new signal for QUIET_MINUTES -> resolved. A signal within
-FLAP_HOURS of resolving reopens the same incident as flapping (no new Slack).
+FLAP_HOURS of resolving reopens the same incident as flapping (no new Slack), unless it
+reopens worse than anything already reported for it: then one "escalated" message (owner's
+decision, 28 Dec 2026; it counts toward the 3-message cap and may use the last slot).
 """
 
 import os
@@ -85,10 +87,14 @@ def step(incident, signal, now):
             return incident, ["escalate"]
         return incident, []
     if incident and incident["status"] == "resolved" and now - incident["closed_at"] <= timedelta(hours=FLAP_HOURS):
+        # An incident's severity only ever gets worse, and every step worse was reported (opened,
+        # escalated, or "worst SEVn" in the resolved message) unless the cap was already full. So
+        # "worse than its severity before reopening" = worse than anything already reported.
+        worse = sev < incident["severity"]
         return dict(incident, status="open", closed_at=None, last_signal_at=now, flapping=True,
                     reopen_count=incident["reopen_count"] + 1, severity=min(sev, incident["severity"]),
                     signal_count=incident["signal_count"] + 1,
-                    reasons=_merge(incident["reasons"], signal["reasons"])), ["reopen"]
+                    reasons=_merge(incident["reasons"], signal["reasons"])), ["reopen"] + (["escalate"] if worse else [])
     return {"id": None, "status": "open", "severity": sev, "opened_at": now, "last_signal_at": now,
             "closed_at": None, "flapping": False, "reopen_count": 0, "signal_count": 1,
             "reasons": list(signal["reasons"]), "slack_messages": 0}, ["open"]
@@ -102,11 +108,14 @@ def sweep(incident, now):
 
 
 def slack_allowed(incident, action):
-    """Max 3 messages per incident: opened, escalated, resolved. Reopening (flapping)
-    sends nothing; the resolved message mentions it."""
+    """Max 3 messages per incident: opened, escalated, resolved. Reopening (flapping) at the same
+    or a better severity sends nothing; the resolved message mentions it. A reopened incident that
+    gets worse than anything reported for it (on the reopen or on a later answer) sends one
+    'escalated' message and may use the last slot: it already reported 'resolved' once, and a
+    silent SEV1 is worse than a missing second 'resolved' (owner's decision, 28 Dec 2026)."""
     if action not in ("open", "escalate", "resolve"):
         return False
-    if action == "escalate":      # keep the last slot for 'resolved'
+    if action == "escalate" and not incident.get("flapping"):   # keep the last slot for 'resolved'
         return incident["slack_messages"] < MAX_SLACK - 1
     return incident["slack_messages"] < MAX_SLACK
 

@@ -1,0 +1,80 @@
+# Local mode's network use (phase 33, L4). On the oldest and newest Python local mode supports:
+#   1. build the SDK wheel and install "shiftlens[local]" into a fresh virtual environment
+#      (only pip in it), as a user would;
+#   2. `shiftlens local setup` downloads the model (the one step allowed to use the network);
+#   3. scripts/local_network_probe.py runs local mode for real (model loaded offline, detection,
+#      an incident, its alert to a receiver on 127.0.0.1, the SDK's track/flush/exit) inside a
+#      network namespace that has only loopback, under strace, which records every connect /
+#      sendto / sendmsg / bind of the process and its threads, native code (onnxruntime) included.
+#      Python-level calls to anything but the receiver are also recorded and blocked in-process;
+#   4. the strace log is checked: only the receiver's port on loopback, binds to loopback, and
+#      Unix/netlink sockets (they do not leave the machine) are allowed.
+# Run twice: plain, and with huggingface_hub and fastembed imported before shiftlens.
+
+name: local-network
+
+on:
+  push:
+    paths:
+      - "sdk/**"
+      - "scripts/local_network_probe.py"
+      - ".github/workflows/local-network.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: local-network-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.14"]
+    steps:
+      - uses: actions/checkout@v7
+
+      # the runner context is not available in a job-level env: block, so set it here
+      - name: Where local mode keeps its files
+        run: echo "SHIFTLENS_HOME=$RUNNER_TEMP/shiftlens-home" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Build the wheel, install shiftlens[local] into a fresh environment
+        run: |
+          python -m pip wheel ./sdk --no-deps -w dist
+          python -m venv "$RUNNER_TEMP/clean"
+          "$RUNNER_TEMP/clean/bin/python" -m pip install "$(ls dist/shiftlens-*.whl)[local]"
+          "$RUNNER_TEMP/clean/bin/python" -m pip list
+
+      - name: shiftlens local setup (downloads the model)
+        run: '"$RUNNER_TEMP/clean/bin/shiftlens" local setup'
+
+      - name: Allow a network namespace without root, install strace
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo apt-get install -y -q strace
+
+      - name: Probe with only loopback, under strace
+        run: |
+          cp scripts/local_network_probe.py "$RUNNER_TEMP/"
+          cd "$RUNNER_TEMP"
+          fail=0
+          for v in plain preimport; do
+            a=""; [ "$v" = preimport ] && a=--preimport
+            echo "::group::$v"
+            unshare -rn sh -c "ip link set lo up && strace -f -qq -e trace=connect,sendto,sendmsg,bind \
+              -o trace_$v.txt '$RUNNER_TEMP/clean/bin/python' -I local_network_probe.py $a --report report_$v.json" \
+              || { echo "::error::probe ($v) failed on Python ${{ matrix.python }}"; fail=1; }
+            "$RUNNER_TEMP/clean/bin/python" -I local_network_probe.py --check-trace trace_$v.txt --report report_$v.json \
+              || { echo "::error::strace check ($v) failed on Python ${{ matrix.python }}"; fail=1; }
+            echo "::endgroup::"
+          done
+          exit $fail
