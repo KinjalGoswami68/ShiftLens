@@ -202,8 +202,12 @@ def configure(bot_name, bot_slug, dest, url):
     Raises Refused with a reason to show. bot_slug "*" sets the default for every local bot."""
     url = (url or "").strip()
     check_url(dest, url)
-    text = (f"*ShiftLens (local mode) is connected for {bot_name}.* Incidents and investigation "
-            "notes for this bot will be posted here.")
+    if bot_slug == "*":
+        text = ("*ShiftLens (local mode) is connected.* Incidents and investigation notes for every local bot "
+                "on this computer will be posted here, except bots you send somewhere else.")
+    else:
+        text = (f"*ShiftLens (local mode) is connected for {bot_name}.* Incidents and investigation "
+                "notes for this bot will be posted here.")
     secret = notify.new_secret() if dest == "webhook" else None
     status, reason = post(dest, url, text, {"type": "connected", "bot_name": bot_name}, secret)
     # As on the server: a webhook receiver cannot know the new secret yet, so 401/403 (it checks

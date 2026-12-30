@@ -7,7 +7,9 @@ to this run's own alert receiver on 127.0.0.1 blocked:
   1. a webhook receiver on 127.0.0.1 is connected with `local_alerts.configure` (test message);
   2. a bot learns what normal looks like (80 answers on a simulated clock, 3 min apart), then failed
      calls open an incident, and the 'opened' message (with the rules-only note) goes to the receiver;
-  3. the SDK path: `shiftlens.init(mode="local")`, `track()` x 5, `flush()`, as an app would.
+  3. the SDK path: `shiftlens.init(mode="local")`, `track()` x 5, `flush()`, as an app would;
+  4. `shiftlens local demo`, through the command itself, with the receiver as every bot's default:
+     the demo's messages reach it, marked as a demo, and the throwaway bot's file is deleted.
 
 Python's audit hooks (PEP 578) see every socket connect, name lookup, sendto and http.client /
 urllib request made from Python, by any library. Native code (onnxruntime) does not go through
@@ -163,6 +165,24 @@ def run(args):
     report["sdk_pending_after_flush"] = st.get("local_pending")
     shiftlens._local_exit()                 # what runs when the app exits, while the hook still records
 
+    # 4. the demo command (it sends to the default destination, so connect the receiver for every bot)
+    import contextlib
+    import io
+    from shiftlens import cli, demo
+    local_alerts.configure("every local bot", "*", "webhook", rx.url)
+    before = len(rx.got)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+        report["demo_exit"] = cli.main(["local", "demo"])
+    demo_msgs = rx.got[before:]
+    report["demo_receiver_got"] = [m.get("type") for m in demo_msgs]
+    report["demo_marked"] = bool(demo_msgs) and all(m.get("demo") is True for m in demo_msgs)
+    report["demo_file_deleted"] = not local.db_path(demo.NAME).exists()
+    demo_ok = (report["demo_exit"] == 0 and "incident.opened" in report["demo_receiver_got"]
+               and report["demo_marked"] and report["demo_file_deleted"])
+    if not demo_ok:
+        report["demo_output"] = buf.getvalue()[-2000:]
+
     hub = sys.modules.get("huggingface_hub.constants")
     # the app's own Hugging Face use must not be switched offline by ShiftLens (it was until L4)
     report["app_hf_offline"] = getattr(hub, "HF_HUB_OFFLINE", None)
@@ -173,7 +193,7 @@ def run(args):
     report["blocked"] = blocked
     app_left_online = OFFLINE_BEFORE or (not report["app_hf_offline"] and report["app_hf_offline_env"] is None)
     ok = (not blocked and opened and "connected" in types and "incident.opened" in types
-          and report["note_in_message"] and report["sdk_pending_after_flush"] == 0 and app_left_online)
+          and report["note_in_message"] and report["sdk_pending_after_flush"] == 0 and app_left_online and demo_ok)
     report["result"] = "PASS" if ok else "FAIL"
 
     seen = sorted({e["target"] for e in EVENTS})
@@ -185,6 +205,10 @@ def run(args):
     print(f"the app's own Hugging Face switched offline: {report['app_hf_offline']} "
           f"(HF_HUB_OFFLINE={report['app_hf_offline_env']}); Hugging Face telemetry off: "
           f"{report['hf_hub_telemetry_disabled']}")
+    print(f"demo: exit {report['demo_exit']}; receiver got: {', '.join(report['demo_receiver_got']) or 'nothing'}; "
+          f"marked as a demo: {report['demo_marked']}; throwaway file deleted: {report['demo_file_deleted']}")
+    if not demo_ok:
+        print(report["demo_output"])
     print(f"network attempts: {len(EVENTS)}, to: {', '.join(seen) or 'none'}")
     for e in blocked:
         print(f"  BLOCKED {e['event']} {e['target']}")

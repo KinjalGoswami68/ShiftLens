@@ -11,7 +11,23 @@ Local mode needs Python 3.10 or newer.
 ```
 pip install "shiftlens[local]"
 shiftlens local setup          # downloads the model once (about 70 MB)
+shiftlens local demo           # optional: see an alert in about a minute
 ```
+
+`shiftlens local demo` is a demo, clearly marked as one: it creates a throwaway bot called
+"ShiftLens demo (throwaway)", sends it 40 made-up normal support answers and then 20 in a very
+different style with a new `prompt_version`, and sends the incident message with its note to the
+destination you connected with `shiftlens local alerts` (or prints it, with `--print` or when none is
+set). Each message starts with "Demo from shiftlens local demo", and a webhook's JSON has
+`"demo": true`. Then it deletes the throwaway bot's file, also after an error or Ctrl+C. Your own
+bots are not touched.
+
+Why a demo: a real bot alerts only after it has learned what normal looks like, which needs at
+least 30 answers spread over at least 2 different clock hours (counted in UTC) and a threshold that
+has settled. So 60 answers sent in one minute only teach it, and it stays "still learning" until
+answers arrive in a second clock hour. The demo does not change that rule: it gives its made-up answers times
+spread over the last two hours, so the rule is already met. `shiftlens local status` shows a real
+bot's earliest possible ready time.
 
 Then, in your app:
 
@@ -36,7 +52,8 @@ computer.
 | Command | What it does |
 |---|---|
 | `shiftlens local setup` | Downloads the model once. |
-| `shiftlens local status [BOT]` | Shows whether the model is there, whether ShiftLens is still learning what normal looks like, anything waiting, where alerts go, and open incidents. |
+| `shiftlens local status [BOT]` | Shows whether the model is there, whether ShiftLens is still learning what normal looks like (and, if so, when the bot can be ready at the earliest), anything waiting, where alerts go, and open incidents. |
+| `shiftlens local demo [--print]` | Shows an alert in about a minute on a throwaway bot, then deletes it (see above). |
 | `shiftlens local alerts [BOT] slack` | Sends alerts to Slack. It asks for the webhook URL (hidden while you paste it), sends a test message, and saves the URL only if the test arrives. Use `discord` or `webhook` instead of `slack` for those. |
 | `shiftlens local alerts [BOT] off` | Stops sending alerts there; they are printed in your app's error output again. |
 | `shiftlens local alerts --all-bots slack` | Sets a default destination for every local bot. |
@@ -76,10 +93,22 @@ repository, `scripts/local_network_probe.py`, if you want to run it on your own 
 
 ## Where the data is
 
-One SQLite file per bot: `~/.shiftlens/<bot name>.sqlite` (`SHIFTLENS_HOME` changes the folder).
-Alert settings are in `~/.shiftlens/config.json` (the same file where hosted mode keeps its key;
-each keeps the other's part). On Linux and macOS that file is readable by your
-user only (mode 0600). On Windows it gets your user folder's normal permissions.
+Everything local mode writes is in one folder, `~/.shiftlens` (`SHIFTLENS_HOME` changes it):
+
+- `<bot name>.sqlite` (with `-wal` and `-shm` files next to it while it is in use): one file per bot
+  with its answers, baselines, incidents and notes;
+- `config.json`: where alerts go (the same file where hosted mode keeps its key; each keeps the
+  other's part). On Linux and macOS it is readable by your user only (mode 0600). On Windows it gets
+  your user folder's normal permissions;
+- `models/`: the embedding model;
+- `hf/`: small files the model download library keeps for itself (download logs, settings).
+  `shiftlens` commands point that library here (`HF_HOME`) for their own run only, so it does not
+  write to `~/.cache/huggingface`. In your app ShiftLens does not change `HF_HOME`: that is your
+  app's setting, and there the model is only loaded from `models/`, never downloaded.
+
+To remove local mode, delete that folder (and `pip uninstall shiftlens`). If you also use hosted
+mode on this computer, `config.json` holds its key too. Turn off any Slack or Discord webhook you
+connected in Slack or Discord itself: deleting the file does not switch the URL off.
 
 ## How answers are handled
 

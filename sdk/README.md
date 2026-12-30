@@ -30,12 +30,15 @@ computer instead, and nothing reaches our systems. It needs extra packages and a
 ```bash
 pip install "shiftlens[local]"
 shiftlens local setup
+shiftlens local demo      # optional: an alert in about a minute, on a throwaway bot
 ```
 
 ```python
 shiftlens.auto(mode="local", prompt_version="v1")
 ```
 
+A real bot alerts once it has learned what normal looks like (at least 30 answers over at least
+2 different clock hours); `shiftlens local status` says when that can be at the earliest.
 Then `shiftlens incidents` lists incidents in the terminal, and `shiftlens local alerts slack`
 sends alerts straight from your computer to your own Slack, Discord or webhook. Full details,
 including exactly what leaves your computer, are in

@@ -6,6 +6,7 @@ problem ends with what to do next.
   shiftlens local status [BOT]               what ShiftLens knows about a bot
   shiftlens local alerts [BOT] [slack|discord|webhook [URL] | off]
   shiftlens local run [BOT]                  check waiting answers and send waiting messages now
+  shiftlens local demo [--print]             see an alert in about a minute, on a throwaway bot
   shiftlens incidents [BOT]                  list incidents
   shiftlens incident N [BOT]                 one incident in full
 
@@ -196,6 +197,21 @@ def _quiet_model_library():
         pass
 
 
+HF_PATH_VARS = ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_XET_CACHE", "HF_ASSETS_CACHE")
+
+
+def keep_library_files_inside():
+    """The model library (huggingface_hub) keeps small files of its own, such as download logs and
+    settings, under HF_HOME (by default ~/.cache/huggingface). In this command's process only, they
+    go to <ShiftLens folder>/hf, so deleting the ShiftLens folder removes everything local mode
+    wrote. Never set in the app's process: there HF_HOME is the app's own setting (and the app does
+    not download; it loads the model from local files only)."""
+    import os
+    os.environ["HF_HOME"] = str(_local.home() / "hf")
+    for k in HF_PATH_VARS:                  # these would point parts of it elsewhere again
+        os.environ.pop(k, None)
+
+
 def cmd_setup(args):
     missing = needs_extras()
     if missing:
@@ -230,12 +246,61 @@ def _learning_line(L):
     n = c.execute("SELECT count(*) FROM outputs WHERE bot_id = ? AND source = 'live'", (L.bot_id,)).fetchone()[0]
     if lr["state"] == "ready":
         return f"knows what normal looks like (since {when(lr.get('ready_at'))}); {n_of(n, 'answer')} checked"
+    return f"is still learning what normal looks like: {n_of(n, 'answer')} so far"   # the rule: _ready_line
+
+
+def _hour(t):
+    return t.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+
+
+def earliest_ready(stamps, min_rows, min_hours, now):
+    """(time or None, answers still needed) for a bot that is not ready: the earliest moment its
+    answers can meet the learning rule's count and clock-hour parts (shiftlens.engine.learning), if
+    answers keep arriving. Clock hours are counted in UTC, as the rule counts them. time None: the
+    hours part is already met. The rule's third part, a settled threshold, cannot be known ahead."""
+    seen = {_hour(t) for t in stamps}
+    need_rows = max(0, min_rows - len(stamps))
+    need_hours = max(0, min_hours - len(seen))
+    if not need_hours:
+        return None, need_rows
+    t, found = _hour(now), 0
+    while True:
+        if t not in seen:
+            found += 1
+            if found == need_hours:
+                return max(t, now), need_rows
+        t += timedelta(hours=1)
+
+
+def _ready_line(L, now=None):
+    """'Ready at the earliest: ...' for a bot that is not ready yet; None when it is ready or the
+    numbers are not available (installed without [local])."""
+    lr = L.store.get_learning(L.bot_id)
+    if lr["state"] == "ready":
+        return None
     try:
-        from .engine import learning        # needs numpy (shiftlens[local]); the numbers are a bonus
+        from .engine import learning
+        from .engine.sqlite_store import NOT_FAILED
     except ImportError:
-        return f"is still learning what normal looks like: {n_of(n, 'answer')} so far"
-    return (f"is still learning what normal looks like: {n_of(n, 'answer')} so far (it needs at least "
-            f"{learning.MIN_ROWS}, spread over at least {learning.MIN_HOURS} different hours)")
+        return None
+    now = now or datetime.now(timezone.utc)
+    stamps = [datetime.fromisoformat(r[0]) for r in L.store.conn.execute(
+        f"""SELECT ts FROM outputs WHERE bot_id = ? AND is_anomaly = 0 AND response_embedding IS NOT NULL
+            AND {NOT_FAILED} ORDER BY ts DESC LIMIT 500""", (L.bot_id,)).fetchall()]
+    at, need_rows = earliest_ready(stamps, learning.MIN_ROWS, learning.MIN_HOURS, now)
+    rule = (f"It needs at least {learning.MIN_ROWS} answers spread over at least {learning.MIN_HOURS} different "
+            "clock hours (UTC), then a settled threshold, which can take more answers.")
+    more = f"{need_rows} more {'answer' if need_rows == 1 else 'answers'}"
+    if at is not None:
+        start = "with its next answer" if at <= now else f"{when(at, now)}, if answers keep arriving until then"
+        return f"Ready at the earliest: {start}" + (f", and after {more}" if need_rows else "") + f". {rule}"
+    if need_rows:
+        return f"Ready at the earliest: after {more}. {rule}"
+    lo, hi = lr.get("threshold_low"), lr.get("threshold_high")
+    width = f" (it still varies by {hi - lo:.3f}; it must vary by less than {learning.MAX_WIDTH})" \
+        if lo is not None and hi is not None else ""
+    return (f"Ready: when its threshold settles{width}. It has enough answers and clock hours; "
+            "more answers usually settle it.")
 
 
 def _alerts_line(name):
@@ -258,6 +323,9 @@ def cmd_status(args):
     out(f"File: {L.path}")
     out(f"Model: {'on this computer' if model_ready() else 'not downloaded yet'}")
     out(f"ShiftLens {_learning_line(L)}")
+    ready = _ready_line(L)
+    if ready:
+        out(ready)
     out("Waiting: " + (f"{n_of(answers, 'answer')} to check, {n_of(messages, 'message')} to send"
                        if answers or messages else "nothing"))
     out(f"Alerts go to: {_alerts_line(name)}")
@@ -368,6 +436,32 @@ def cmd_run(args):
         L.store.close()
 
 
+def cmd_demo(args):
+    from . import demo
+    missing = needs_extras()
+    if missing:
+        raise Stop(missing)
+    if not model_ready():
+        raise Stop("The demo uses the model, which is not on this computer yet. Run: shiftlens local setup")
+    out(f'ShiftLens local demo: a throwaway bot called "{demo.NAME}" gets made-up answers, then is deleted.')
+    out("Your own bots are not touched. A real bot alerts only after it has seen answers in at least "
+        "2 different clock hours; the demo's answers are given times over the last two hours, so it can "
+        "show an alert now.")
+    out()
+    try:
+        code = demo.run(out=out, print_only=args.print_only)
+    except demo.Refused as e:
+        raise Stop(str(e))
+    except Exception as e:
+        from .engine.embed_local import ModelMissing
+        if isinstance(e, ModelMissing):
+            raise Stop(f"The model could not be loaded: {e}")
+        raise
+    out()
+    out('Next: add shiftlens.auto(mode="local", name="Your bot") to your app, then run: shiftlens local status')
+    return code
+
+
 def cmd_incidents(args):
     name = pick(args.bot)
     L = open_bot(name)
@@ -376,6 +470,10 @@ def cmd_incidents(args):
                         ORDER BY id DESC LIMIT ?""", (L.bot_id, args.last)).fetchall()
     if not rows:
         out(f'No incidents for "{name}" yet. ShiftLens {_learning_line(L)}.')
+        ready = _ready_line(L)
+        if ready:
+            out(ready)
+        L.store.close()
         return
     total = c.execute("SELECT count(*) FROM incidents WHERE bot_id = ?", (L.bot_id,)).fetchone()[0]
     out(f'Incidents for "{name}" (newest first, times in this computer\'s time zone):')
@@ -471,6 +569,9 @@ def parser():
     r = ls.add_parser("run", help="check waiting answers and send waiting messages now")
     r.add_argument("bot", nargs="?")
     r.add_argument("--wait", type=int, default=90, help="seconds to wait at most (default 90)")
+    d = ls.add_parser("demo", help="see an alert in about a minute, on a throwaway bot that is deleted afterwards")
+    d.add_argument("--print", dest="print_only", action="store_true",
+                   help="print the alert here instead of sending it to your destination")
     i = sub.add_parser("incidents", help="list a bot's incidents")
     i.add_argument("bot", nargs="?")
     i.add_argument("--last", type=int, default=20)
@@ -496,14 +597,15 @@ def main(argv=None):
     if getattr(args, "bot", None) == "":
         args.bot = None
     commands = {("local", "setup"): cmd_setup, ("local", "status"): cmd_status, ("local", "alerts"): cmd_alerts,
-                ("local", "run"): cmd_run, ("incidents", None): cmd_incidents, ("incident", None): cmd_incident}
+                ("local", "run"): cmd_run, ("local", "demo"): cmd_demo, ("incidents", None): cmd_incidents,
+                ("incident", None): cmd_incident}
     fn = commands.get((args.cmd, getattr(args, "local_cmd", None)))
     if fn is None:
         p.print_help()
         return 0 if args.cmd is None else 2
+    keep_library_files_inside()             # this command's process only, before the libraries load
     try:
-        fn(args)
-        return 0
+        return fn(args) or 0
     except Stop as e:
         print(str(e), file=sys.stderr, flush=True)
         return 1
