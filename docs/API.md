@@ -121,8 +121,10 @@ A test message is posted first and must succeed; then the URL is stored encrypte
 destination's URL is cleared. Returns `{"destination", "ends_with"}` (last 4 characters only):
 the URL is never returned or logged. Incidents (at most 3 messages each: opened with the
 investigation note, escalated, resolved), the baseline review, the daily digest and the weekly
-report go there. Discord messages ping nobody (`allowed_mentions` is empty), and Slack's `*bold*`
-is sent as Discord's `**bold**`; a message over 2,000 characters is cut, with a pointer to the
+report go there. Discord messages ping nobody (`allowed_mentions` is empty) and show what Slack
+shows: Slack's `*bold*` is sent as Discord's `**bold**`, and any other `_`, `*`, `~` or backtick (in
+`prompt_version`, request ids, bot names, answer text) is escaped so Discord does not read it as
+formatting; a message over 2,000 characters is cut, with a pointer to the
 incident page. Errors: 400 wrong URL for the destination or the test message was refused, 422
 unknown destination, 503 the server has no data key.
 

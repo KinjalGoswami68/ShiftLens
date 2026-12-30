@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 import alerts  # noqa: E402
 import incidents  # noqa: E402
+from tests.discord_view import shown, shown_slack  # noqa: E402
 import main  # noqa: E402
 
 DISCORD = "https://discord.com/api/webhooks/123456789012345678/AbCdEfGhIjKlMnOpQrStUvWxYz_0123456789-abcd"
@@ -51,8 +52,74 @@ class DiscordText(unittest.TestCase):
         self.assertEqual(t, "**Incident #9 opened (SEV2): Volt**\n**Likely cause:** prompt change  |  **confidence:** 0.90")
 
     def test_leaves_other_text_alone(self):
-        for s in ("answer had **Winter Sale** in it", "2*3*4 = 24", "`volt-v2-000`", "_No investigation note._"):
+        for s in ("`volt-v2-000`", "_No investigation note._", "plain words, 0.94 (high)",
+                  "_Demo from `shiftlens local demo`: a throwaway bot with made-up answers._",
+                  "```\nraw_block *x* `y`\n```", "see https://shiftlens.pages.dev/#/incident_1?bot=my_bot now"):
             self.assertEqual(alerts.to_discord(s), s)
+
+    # Phase 38: Discord pairs any two '_' (and '*', '`'); Slack does not count one inside a word.
+    # Seen on Discord: "promptversion changed ... overall (V1)_". These lines are what Slack gets.
+    def test_underscores_inside_words_next_to_an_italic_part(self):
+        cases = {
+            "- prompt_version changed to 'v2' (before: v1) at 10:26 UTC; 20 of 20 answers on it were flagged, "
+            "20 of 21 flagged answers overall _(V1)_":
+            "- prompt\\_version changed to 'v2' (before: v1) at 10:26 UTC; 20 of 20 answers on it were flagged, "
+            "20 of 21 flagged answers overall _(V1)_",
+            "- model_version changed to 'gpt_4o_mini' (before: base_v1) _(V2, P1)_":
+            "- model\\_version changed to 'gpt\\_4o\\_mini' (before: base\\_v1) _(V2, P1)_",
+            "- 3 of 4 flagged answers (req_77_a, volt_demo_12) came from my_support_bot _(C1)_":
+            "- 3 of 4 flagged answers (req\\_77\\_a, volt\\_demo\\_12) came from my\\_support\\_bot _(C1)_",
+            "_Trigger: quality_score dropped. Incident start 10:26 UTC; Written by rules._":
+            "_Trigger: quality\\_score dropped. Incident start 10:26 UTC; Written by rules._",
+            "*Incident #1 opened (SEV2): my_support_bot*\n_No investigation note: prompt_version unknown._":
+            "**Incident #1 opened (SEV2): my\\_support\\_bot**\n_No investigation note: prompt\\_version unknown._",
+            "*Example requests:* `volt_demo_12`, `req_a*b` _(V1)_":
+            "**Example requests:** `volt_demo_12`, `req_a*b` _(V1)_",
+        }
+        for slack, discord in cases.items():
+            self.assertEqual(alerts.to_discord(slack), discord)
+            self.assertEqual(shown(discord), shown_slack(slack), slack)
+
+    def test_the_view_reproduces_what_discord_showed(self):
+        before_fix = ("- prompt_version changed to 'v2' (before: v1) at 10:26 UTC; 20 of 20 answers on it were flagged, "
+                      "20 of 21 flagged answers overall _(V1)_")             # what Discord got before phase 38
+        self.assertEqual(shown(before_fix),
+                         "- promptversion changed to 'v2' (before: v1) at 10:26 UTC; 20 of 20 answers on it were flagged, "
+                         "20 of 21 flagged answers overall (V1)_")
+
+    def test_asterisks_and_backticks_in_bot_names_and_answers(self):
+        cases = {
+            "*Incident #1 opened (SEV2): Bot*Pro*": "**Incident #1 opened (SEV2): Bot\\*Pro**",
+            "*Incident #1 opened (SEV2): Bob`s bot* _(V1)_": "**Incident #1 opened (SEV2): Bob\\`s bot** _(V1)_",
+            "- answer had **Winter Sale** in it, 2*3*4 = 24 _(C1)_":
+            "- answer had \\*\\*Winter Sale\\*\\* in it, 2\\*3\\*4 = 24 _(C1)_",
+            "- answer: ~~old~~ price ||secret|| at C:\\new_dir _(C2)_":
+            "- answer: \\~\\~old\\~\\~ price \\|\\|secret\\|\\| at C:\\\\new\\_dir _(C2)_",
+        }
+        for slack, discord in cases.items():
+            self.assertEqual(alerts.to_discord(slack), discord)
+            self.assertEqual(shown(discord), shown_slack(slack), slack)
+
+    def test_note_sent_to_discord_keeps_its_words_and_slack_is_unchanged(self):
+        import investigation
+        report = {"confidence": 0.94, "cause": "prompt_change", "headline": "The answers changed after prompt_version v2.",
+                  "claims": [{"text": "prompt_version changed to 'v2' (before: v1) at 10:26 UTC; 20 of 20 answers on it "
+                                      "were flagged, 20 of 21 flagged answers overall", "evidence_ids": ["V1"]}],
+                  "example_ids": ["volt_demo_12"], "suggested_check": "Compare prompt_version v1 and v2."}
+        pack = {"trigger": "flagged answers", "incident_start": "10:26 UTC", "counts": {"flagged": 21, "incident_rows": 30}}
+        text = investigation.slack_text("my_support_bot", 1, report, "rules", pack)
+        self.assertIn("- prompt_version changed to 'v2'", text)          # Slack text: as before
+        self.assertEqual(alerts.slack_body(text)["text"], text)
+        calls = []
+        with mock.patch.object(alerts.requests, "post",
+                               lambda url, **kw: calls.append(kw) or mock.Mock(status_code=200)):
+            self.assertTrue(alerts.send_discord_text(text, DISCORD))
+        content = calls[0]["json"]["content"]
+        self.assertIn("**Investigation #1: my\\_support\\_bot**", content)
+        self.assertIn("- prompt\\_version changed to 'v2' (before: v1) at 10:26 UTC; 20 of 20 answers on it were "
+                      "flagged, 20 of 21 flagged answers overall _(V1)_", content)
+        self.assertIn("**Example requests:** `volt_demo_12`", content)
+        self.assertEqual(shown(content), shown_slack(text))
 
     def test_cut_to_discord_limit(self):
         t = alerts.to_discord("x" * 5000)

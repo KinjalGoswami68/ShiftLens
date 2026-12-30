@@ -231,6 +231,34 @@ class LocalWebhook(Home):
         self.la.check_url("slack", "https://hooks.slack.com/services/T0/B0/abc123")
         self.la.check_url("discord", "https://discord.com/api/webhooks/123456/" + "a" * 30)
 
+    def test_discord_text_keeps_words_with_underscores_asterisks_and_backticks(self):
+        """Phase 38: local mode sends Discord the same converted text as the server."""
+        from shiftlens.engine import notes
+        from discord_view import shown, shown_slack
+        report = {"confidence": 0.94, "cause": "prompt_change", "headline": "The answers changed.",
+                  "claims": [{"text": "prompt_version changed to 'v2' (before: v1) at 10:26 UTC; 20 of 20 answers on it "
+                                      "were flagged, 20 of 21 flagged answers overall", "evidence_ids": ["V1"]},
+                             {"text": "an answer said **Winter Sale** and 2*3*4, model_version gpt_4o", "evidence_ids": ["C1"]}],
+                  "example_ids": ["req_77_a"], "suggested_check": "Send prompt_version with every request."}
+        pack = {"trigger": "flagged answers", "incident_start": "10:26 UTC", "counts": {"flagged": 21, "incident_rows": 30}}
+        text = notes.slack_text("Bot*Pro my_bot `beta", 1, report, "rules", pack)
+        sent = []
+        orig = self.la._post
+        self.la._post = lambda parts, body, headers: sent.append((parts, json.loads(body))) or (200, "ok")
+        try:
+            self.la.post("discord", "https://discord.com/api/webhooks/123456/" + "a" * 30, text)
+            self.la.post("slack", "https://hooks.slack.com/services/T0/B0/abc123", text)
+        finally:
+            self.la._post = orig
+        content = sent[0][1]["content"]
+        self.assertIn("**Investigation #1: Bot\\*Pro my\\_bot \\`beta**", content)
+        self.assertIn("- prompt\\_version changed to 'v2' (before: v1) at 10:26 UTC; 20 of 20 answers on it were "
+                      "flagged, 20 of 21 flagged answers overall _(V1)_", content)
+        self.assertIn("\\*\\*Winter Sale\\*\\* and 2\\*3\\*4, model\\_version gpt\\_4o _(C1)_", content)
+        self.assertIn("**Example requests:** `req_77_a`", content)
+        self.assertEqual(shown(content), shown_slack(text))
+        self.assertEqual(sent[1][1]["text"], text)                       # Slack gets the text word for word
+
     def test_server_guard_unchanged(self):
         import safe_webhook
         for u in ("http://localhost:8080/hook", "https://localhost/hook", "https://192.168.1.20/hook",

@@ -15,7 +15,7 @@ SLACK_WEBHOOK_URL = os.getenv("SLACK_WEBHOOK_URL", "")
 # Message bodies and URL formats live in the engine (phase 33, L3b): local mode sends the same.
 import _engine_path  # noqa: E402,F401
 from shiftlens.engine.notify import (  # noqa: E402,F401
-    DISCORD_MAX, DISCORD_WEBHOOK_RE, SLACK_WEBHOOK_RE, WEBHOOK_VERSION, _SLACK_BOLD, discord_body, slack_body,
+    DISCORD_MAX, DISCORD_WEBHOOK_RE, SLACK_WEBHOOK_RE, WEBHOOK_VERSION, discord_body, slack_body,
     to_discord, webhook_payload)
 
 
