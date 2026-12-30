@@ -1379,8 +1379,12 @@ def finish_investigation(conn, investigation_id, status, report=None, incident_s
           confidence, written_by, fallback_reason, bool(slack_sent), int(investigation_id)))
 
 
-# change_point moved word for word to shiftlens.engine.notes (phase 33, L3b): local notes use it too.
-from shiftlens.engine.notes import change_point  # noqa: E402,F401
+def change_point(rows):
+    """Moved word for word to shiftlens.engine.notes (phase 33, L3b): local notes use it too.
+    Imported when called (phase 40), so this module loads without numpy: keepalive-db.yml installs
+    psycopg2 and python-dotenv only."""
+    from shiftlens.engine.notes import change_point as engine_change_point
+    return engine_change_point(rows)
 
 
 _WINDOW_COLS = """id, request_id, "timestamp", prompt, response, is_anomaly, similarity, status,

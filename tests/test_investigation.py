@@ -269,6 +269,17 @@ class IncidentWindow(unittest.TestCase):
         self.assertEqual(database.change_point(rows), 90)
         self.assertIsNone(database.change_point([(i, False) for i in range(10)]))
 
+    def test_database_loads_without_numpy(self):
+        """Phase 40: keepalive-db.yml installs psycopg2 and python-dotenv only (failed on 30 Dec
+        after the merge, when database.py imported the engine's notes, which need numpy)."""
+        import subprocess
+        root = Path(__file__).resolve().parent.parent
+        code = ("import sys; sys.modules['numpy'] = None; sys.path.insert(0, '.'); import database; "
+                "import importlib.util as u; s = u.spec_from_file_location('ka', 'scripts/db_keepalive.py'); "
+                "s.loader.exec_module(u.module_from_spec(s)); print('ok')")
+        out = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.stdout.strip(), "ok", out.stderr[-500:])
+
 
 if __name__ == "__main__":
     unittest.main()
