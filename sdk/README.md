@@ -24,6 +24,26 @@ That's all. The first run registers a bot, saves its key in `~/.shiftlens/config
 prints the dashboard link (never the key). In containers without a persistent home folder, set
 `SHIFTLENS_API_KEY` instead, or every restart registers a new bot.
 
+**Local mode** (Python 3.10 or newer) keeps answers, baselines and incidents in a file on your
+computer instead, and nothing reaches our systems. It needs extra packages and a one-time model download:
+
+```bash
+pip install "shiftlens[local]"
+shiftlens local setup
+shiftlens local demo      # optional: an alert in about a minute, on a throwaway bot
+```
+
+```python
+shiftlens.auto(mode="local", prompt_version="v1")
+```
+
+A real bot alerts once it has learned what normal looks like (at least 30 answers over at least
+2 different clock hours); `shiftlens local status` says when that can be at the earliest.
+Then `shiftlens incidents` lists incidents in the terminal, and `shiftlens local alerts slack`
+sends alerts straight from your computer to your own Slack, Discord or webhook. Full details,
+including exactly what leaves your computer, are in
+[docs/LOCAL_MODE.md](https://github.com/KinjalGoswami68/ShiftLens/blob/main/docs/LOCAL_MODE.md).
+
 By hand, for any other client:
 
 ```python
