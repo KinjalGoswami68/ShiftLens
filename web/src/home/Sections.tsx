@@ -56,7 +56,7 @@ function TextLink({ href, children }: { href: string; children: ReactNode }) {
 const FACTS = [
   "Free and open source (MIT)",
   "Detection is math. No AI call per answer.",
-  "At most 3 Slack messages per incident",
+  "Hosted, or fully on your own computer",
   "Incident notes show the answers that changed",
 ];
 
@@ -203,7 +203,7 @@ const DATA = [
   { t: "Who can see a bot", d: "You, once the bot is on your GitHub account; anyone who has the bot's key; and the person who runs ShiftLens, who can read the database. The Volt demo bot is public." },
   { t: "What goes to an AI provider", d: "Groq (open-weight models) gets example answers when an investigation note is written, and a sample of answers for spot-checks." },
   { t: "Never stored", d: "Documents you pass as context, the questions you ask about an incident, and anything pasted into Try without code. The site uses no cookies and no analytics." },
-  { t: "Slack", d: "Your webhook is stored encrypted and never shown again. Messages go only to the webhook you set." },
+  { t: "Alerts", d: "Your Slack, Discord or webhook address is stored encrypted and never shown again. Alerts go only to the address you set." },
   { t: "Deleting", d: "Delete a bot from your account page, or with its key through the API: everything stored for it goes. A bot that sends no answers is deleted after 7 days." },
 ];
 
@@ -219,6 +219,10 @@ function YourData() {
           </div>
         ))}
       </dl>
+      <div className={`${CARD} mt-4 p-6 text-left`}>
+        <p className="m-0 font-mono text-[13px] font-medium text-acc">Local mode</p>
+        <p className="mt-2.5 mb-0 text-[15px] leading-[1.6]">With <code className="font-mono text-[.92em]">pip install "shiftlens[local]"</code>, answers, baselines and incidents stay in a file on your computer, and nothing reaches our systems. Two things leave it: a one-time model download from Hugging Face, and the alerts you send to your own Slack, Discord or webhook.</p>
+      </div>
       <p className="mt-6 mb-0"><TextLink href="privacy/">Read the privacy page</TextLink></p>
     </Section>
   );
@@ -236,6 +240,8 @@ const FAQ: { q: string; a: ReactNode }[] = [
     a: <>Nothing. It runs on free tiers, so there are limits: 20 investigations a day across all bots and 30 spot-checks per bot a day. The server sleeps outside 09:00 to 21:00 IST, and the first request after that takes about a minute.</> },
   { q: "Who can see my data?",
     a: <>Your bot's questions and answers are stored in the ShiftLens database so incidents can show them. In the app, only your account or someone with your bot's key can see a bot's data. The person who runs ShiftLens can read the database. Investigations and spot-checks send some answers to Groq. The <a href="privacy/" className="text-acc underline underline-offset-4">privacy page</a> has the details.</> },
+  { q: "Can it run on my own computer instead?",
+    a: <>Yes. Install with <code className="font-mono text-[.92em]">pip install "shiftlens[local]"</code>, run <code className="font-mono text-[.92em]">shiftlens local setup</code> once, and use <code className="font-mono text-[.92em]">shiftlens.auto(mode="local", prompt_version="v1")</code> in your bot. Answers and incidents stay in a file on your computer, and nothing reaches our systems. Two things leave it: a one-time model download, and the alerts you send to your own Slack, Discord or webhook. It needs Python 3.10 or newer and about 250 to 300 MB for the packages and the model. Notes are written by rules with no AI provider, and you read incidents in the terminal. <code className="font-mono text-[.92em]">shiftlens local demo</code> shows an alert in under a minute. <a href={LINKS.localMode} className="text-acc underline underline-offset-4">Read the local mode docs</a></> },
   { q: "What if it can't find the cause?",
     a: <>It says "unknown" and still lists what changed, with the answers. The AI that writes the note can lower the confidence score but can't raise it. If the AI provider is down, you get a note written by rules only.</> },
   { q: "How is this different from tracing and eval tools?",

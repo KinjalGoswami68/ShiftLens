@@ -11,6 +11,7 @@ export const REPO_URL: string =
   (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.VITE_REPO_URL ??
   "https://github.com/KinjalGoswami68/ShiftLens";
 export const SCORECARD_URL = `${REPO_URL}/blob/main/docs/SCORECARD.md`;
+export const LOCAL_MODE_URL = `${REPO_URL}/blob/main/docs/LOCAL_MODE.md`;
 // Main address (Cloudflare Pages, 2026-11-12). GitHub Pages (/ShiftLens/) serves the same build
 // as a backup; its landing page's canonical link points here.
 export const SITE_URL = "https://shiftlens.pages.dev/";
