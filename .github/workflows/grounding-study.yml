@@ -1,0 +1,104 @@
+# Grounding study (E0): measures candidate grounding models on a runner, never on a laptop.
+# Runs on pushes to the study branch only. Each model gets its own runner. Results are counts and
+# timings, posted as notices and a job summary. RAGTruth is downloaded here for measuring only and
+# is never committed.
+name: grounding-study
+
+on:
+  push:
+    branches: [phase-43-grounding-study]
+    paths:
+      - scripts/grounding_study/**
+      - .github/workflows/grounding-study.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: grounding-study
+  cancel-in-progress: true
+
+env:
+  STUDY_SIZE: smoke            # smoke: a few answers per set; full: the whole RAGTruth QA test split
+  RAGTRUTH: https://raw.githubusercontent.com/ParticleMedia/RAGTruth/main/dataset
+
+jobs:
+  model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [hhem, minicheck-roberta, minicheck-deberta, minicheck-flant5, nli-xsmall]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h / | tail -1
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Export to ONNX (torch and transformers, this runner only)
+        run: |
+          python -m venv "$RUNNER_TEMP/exp"
+          "$RUNNER_TEMP/exp/bin/pip" install -q torch --index-url https://download.pytorch.org/whl/cpu
+          "$RUNNER_TEMP/exp/bin/pip" install -q "transformers>=4.46,<5" sentencepiece protobuf onnx onnxscript onnxruntime==1.31.1
+          "$RUNNER_TEMP/exp/bin/python" scripts/grounding_study/study.py export ${{ matrix.model }} --out "$RUNNER_TEMP/m"
+          rm -rf ~/.cache/huggingface "$RUNNER_TEMP/exp"
+          du -sh "$RUNNER_TEMP/m" "$RUNNER_TEMP/m/fp32"
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"    # what Render runs (.python-version)
+
+      - name: Measure (onnxruntime, tokenizers and numpy only, no torch)
+        run: |
+          python -m venv "$RUNNER_TEMP/run"
+          "$RUNNER_TEMP/run/bin/pip" install -q onnxruntime==1.31.1 numpy==2.5.4 tokenizers fastembed==0.9.1
+          mkdir -p "$RUNNER_TEMP/rt" "$RUNNER_TEMP/res"
+          curl -fsSL -o "$RUNNER_TEMP/rt/response.jsonl" "$RAGTRUTH/response.jsonl"
+          curl -fsSL -o "$RUNNER_TEMP/rt/source_info.jsonl" "$RAGTRUTH/source_info.jsonl"
+          FE_CACHE="$RUNNER_TEMP/fe" "$RUNNER_TEMP/run/bin/python" scripts/grounding_study/study.py measure ${{ matrix.model }} \
+            --dir "$RUNNER_TEMP/m" --data "$RUNNER_TEMP/rt" --size "$STUDY_SIZE" --out "$RUNNER_TEMP/res/${{ matrix.model }}.json"
+
+      - name: Render-sized run (Docker, 0.1 CPU, 512 MB)
+        if: always()
+        run: |
+          python -m pip install -q --target "$RUNNER_TEMP/pydeps" onnxruntime==1.31.1 numpy==2.5.4 tokenizers fastembed==0.9.1
+          set +e
+          timeout 1500 docker run --rm --cpus 0.1 --memory 512m --memory-swap 512m \
+            -v "$RUNNER_TEMP:/t" -v "$PWD:/w:ro" -w /w -e PYTHONPATH=/t/pydeps -e FE_CACHE=/t/fe \
+            python:3.14-slim python scripts/grounding_study/study.py render --dir /t/m --out /t/res/render-${{ matrix.model }}.json
+          echo "docker exit: $? (137 = out of memory, 124 = over 25 minutes)" | tee "$RUNNER_TEMP/res/render-${{ matrix.model }}.exit"
+
+      - name: Post results as notices
+        if: always()
+        run: |
+          python scripts/grounding_study/study.py emit "$RUNNER_TEMP/res/${{ matrix.model }}.json" --title "grounding ${{ matrix.model }}"
+          python scripts/grounding_study/study.py emit "$RUNNER_TEMP/res/render-${{ matrix.model }}.json" --title "render ${{ matrix.model }}"
+          echo "::notice title=render exit ${{ matrix.model }}::$(cat "$RUNNER_TEMP/res/render-${{ matrix.model }}.exit" 2>/dev/null || echo none)"
+
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: grounding-${{ matrix.model }}
+          path: ${{ runner.temp }}/res/
+          if-no-files-found: ignore
+
+  report:
+    needs: model
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: grounding-*
+          path: res
+      - name: Summary table
+        run: python3 scripts/grounding_study/study.py report --dir res
