@@ -177,6 +177,44 @@ not independent. A second check, independent of the Volt fixtures, not proof.
 | b. 6-hour delay + drift threshold 10 | 12 · 15 | 0.5 · 0.5 | 10 | 6 of 6, median 13 · 6 of 6, median 11 | 3.5 · 3 | 25 · 25 | 6 of 6, median 91 answers (~7.6 h) · 6 of 6, median 84 answers (~7.0 h) |
 | c. unseen calibration + 6-hour delay | 34 · 32 | 1.6 · 2.1 | 10 | 6 of 6, median 8.5 · 6 of 6, median 7.5 | 2 · 2 | 25 · 22 | 5 of 6, median 94 answers (~7.8 h) · 6 of 6, median 84 answers (~7.0 h) |
 
+## Harmless version bumps (31 Dec 2026)
+
+**A `prompt_version` change with no change in the answers opened a false incident on about 4% of test
+bots (5 of 120).** The check that compares the first 10 answers on a new version with the answers before
+it ("new version answers differently") sometimes finds a difference in ordinary answers. This is true of
+the rules live today. Measurement only; no rule was changed.
+
+How it was measured: the live rules, the production pipeline, and the test bots of the two false-alarm
+studies above (counted the same way), with fewer reshuffles: Volt 3 answer sets x 10 orders, Bitext 6 topic
+bots x 5 orders, each at about 1 and about 7 days of history (120 test bots). The answers are the same in
+every row; only the version label changes. "bump": `prompt_version` goes from v1 to v1.1 at the first
+answer of the normal traffic (once). The last two rows change the label every 25 or every 10 answers, as
+an automatic per-deploy release label would on a bot that is deployed often.
+
+| version label | test bots with a false incident, of 120 | false incidents | opened by the version check | per 1,000 normal answers |
+|---|---|---|---|---|
+| never changes | 14 (12%) | 18 | 0 | 0.4 |
+| one bump (v1 -> v1.1) | 19 (16%) | 23 | 5 | 0.6 |
+| new label every 25 answers | 59 (49%) | 74 | 58 | 1.8 |
+| new label every 10 answers | 98 (82%) | 192 | 176 | 4.7 |
+
+Per dataset (one bump; test bots with a false incident, of 30, never changes -> one bump): Volt about 1
+day 3 -> 6, about 7 days 3 -> 4; Bitext about 1 day 3 -> 3, about 7 days 5 -> 6. The other detectors
+opened 16 to 18 false incidents in every row: they do not react to the label.
+
+**What it means.** Roughly 2 to 4 in 100 version checks on unchanged answers open an incident (an
+estimate: the number of checks is counted approximately, and an incident that is already open absorbs
+later ones, so this is a lower bound). For a `prompt_version` you change now and then, that is about 1
+false incident in 25 bumps. For a label that changes on every deploy it adds up quickly, so an automatic
+release label will be shown as context on incidents and will not run this check (decided 31 Dec 2026).
+
+**Limits.** As above: the 120 are reshuffles of the answers of 9 test bots from two generated datasets,
+not independent bots, and not real traffic. One bump per test bot means 120 checks at answer 10 (and 30)
+of the new version; read 5 of 120 as "a few percent", not as a precise rate. The scorecard's own
+harmless bump (3 seeds, one order each) opened no incident through the version check.
+
+Script and raw numbers: `scripts/version_bump_study.py`, `docs/version_bump_study.json`.
+
 ## Change during learning
 
 The upsell prompt v2 replaces v1 after 20 normal answers, while the bot is still learning (one answer every 5 min). Not part of the cause counts above: this is the known limitation in `docs/M6_learning.md`.

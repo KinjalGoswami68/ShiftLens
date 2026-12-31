@@ -1,0 +1,186 @@
+{
+ "volt_shuffles": 10,
+ "bitext_shuffles": 5,
+ "results": {
+  "none": {
+   "volt 1d": {
+    "bots": 30,
+    "bots_false": 3,
+    "incidents": 3,
+    "answers_after_ready": 9920,
+    "reasons": {
+     "answers drifting from normal": 2,
+     "5 flagged answers in 30 min (17% vs usual 5%)": 1
+    }
+   },
+   "volt 7d": {
+    "bots": 30,
+    "bots_false": 3,
+    "incidents": 3,
+    "answers_after_ready": 9970,
+    "reasons": {
+     "answers drifting from normal": 2,
+     "5 flagged answers in 30 min (17% vs usual 5%)": 1
+    }
+   },
+   "bitext 1d": {
+    "bots": 30,
+    "bots_false": 3,
+    "incidents": 4,
+    "answers_after_ready": 10370,
+    "reasons": {
+     "answers drifting from normal": 3,
+     "5 flagged answers in 30 min (17% vs usual 5%)": 1
+    }
+   },
+   "bitext 7d": {
+    "bots": 30,
+    "bots_false": 5,
+    "incidents": 8,
+    "answers_after_ready": 10210,
+    "reasons": {
+     "answers drifting from normal": 7,
+     "refusals/non-answers rising": 1
+    }
+   }
+  },
+  "bump": {
+   "volt 1d": {
+    "bots": 30,
+    "bots_false": 6,
+    "incidents": 6,
+    "answers_after_ready": 9920,
+    "reasons": {
+     "answers drifting from normal": 2,
+     "new version answers differently": 3,
+     "5 flagged answers in 30 min (17% vs usual 5%)": 1
+    }
+   },
+   "volt 7d": {
+    "bots": 30,
+    "bots_false": 4,
+    "incidents": 4,
+    "answers_after_ready": 9970,
+    "reasons": {
+     "answers drifting from normal": 2,
+     "new version answers differently": 1,
+     "5 flagged answers in 30 min (17% vs usual 5%)": 1
+    }
+   },
+   "bitext 1d": {
+    "bots": 30,
+    "bots_false": 3,
+    "incidents": 4,
+    "answers_after_ready": 10370,
+    "reasons": {
+     "answers drifting from normal": 3,
+     "5 flagged answers in 30 min (17% vs usual 5%)": 1
+    }
+   },
+   "bitext 7d": {
+    "bots": 30,
+    "bots_false": 6,
+    "incidents": 9,
+    "answers_after_ready": 10210,
+    "reasons": {
+     "answers drifting from normal": 7,
+     "new version answers differently": 1,
+     "refusals/non-answers rising": 1
+    }
+   }
+  },
+  "every25": {
+   "volt 1d": {
+    "bots": 30,
+    "bots_false": 13,
+    "incidents": 16,
+    "answers_after_ready": 9920,
+    "reasons": {
+     "answers drifting from normal": 2,
+     "new version answers differently": 13,
+     "5 flagged answers in 30 min (17% vs usual 5%)": 1
+    }
+   },
+   "volt 7d": {
+    "bots": 30,
+    "bots_false": 16,
+    "incidents": 18,
+    "answers_after_ready": 9970,
+    "reasons": {
+     "new version answers differently": 15,
+     "answers drifting from normal": 2,
+     "5 flagged answers in 30 min (17% vs usual 5%)": 1
+    }
+   },
+   "bitext 1d": {
+    "bots": 30,
+    "bots_false": 16,
+    "incidents": 20,
+    "answers_after_ready": 10370,
+    "reasons": {
+     "new version answers differently": 17,
+     "answers drifting from normal": 2,
+     "5 flagged answers in 30 min (17% vs usual 5%)": 1
+    }
+   },
+   "bitext 7d": {
+    "bots": 30,
+    "bots_false": 14,
+    "incidents": 20,
+    "answers_after_ready": 10210,
+    "reasons": {
+     "new version answers differently": 13,
+     "answers drifting from normal": 6,
+     "refusals/non-answers rising": 1
+    }
+   }
+  },
+  "every10": {
+   "volt 1d": {
+    "bots": 30,
+    "bots_false": 25,
+    "incidents": 42,
+    "answers_after_ready": 9920,
+    "reasons": {
+     "new version answers differently": 40,
+     "answers drifting from normal": 1,
+     "5 flagged answers in 30 min (17% vs usual 5%)": 1
+    }
+   },
+   "volt 7d": {
+    "bots": 30,
+    "bots_false": 25,
+    "incidents": 57,
+    "answers_after_ready": 9970,
+    "reasons": {
+     "new version answers differently": 54,
+     "answers drifting from normal": 2,
+     "5 flagged answers in 30 min (17% vs usual 5%)": 1
+    }
+   },
+   "bitext 1d": {
+    "bots": 30,
+    "bots_false": 22,
+    "incidents": 43,
+    "answers_after_ready": 10370,
+    "reasons": {
+     "new version answers differently": 39,
+     "answers drifting from normal": 3,
+     "5 flagged answers in 30 min (17% vs usual 5%)": 1
+    }
+   },
+   "bitext 7d": {
+    "bots": 30,
+    "bots_false": 26,
+    "incidents": 50,
+    "answers_after_ready": 10210,
+    "reasons": {
+     "new version answers differently": 42,
+     "answers drifting from normal": 6,
+     "answers drifting from normal; new version answers differently": 1,
+     "refusals/non-answers rising": 1
+    }
+   }
+  }
+ }
+}
