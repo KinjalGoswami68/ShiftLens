@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
 import type { SeriesPoint } from "../api";
-import { when } from "../format";
+import { shortRelease, when } from "../format";
 import { THEME_EVENT } from "../../theme";
 
 /** Colours come from the theme (light/dark), read when the chart draws. */
@@ -28,9 +28,6 @@ interface Props {
   windowStart?: string | null;   // incident opened
   windowEnd?: string | null;     // incident closed (null = still open: shade to the end)
 }
-
-/** A commit id shortened to 7 characters; any other release label as it is. */
-export const shortRelease = (v: string) => (/^[0-9a-f]{8,40}$/.test(v) ? v.slice(0, 7) : v);
 
 /** Version changes inside the series: the first answer on a prompt_version, model_version or
  *  release not seen earlier in it (traffic that interleaves old and new versions does not mark

@@ -74,6 +74,18 @@ export interface Note {
     suggested_check: string;
   };
   slack_text?: string | null;
+  release?: ReleaseContext | null;   // phase 44: context only, no check runs on it
+}
+
+export interface ReleaseContext {
+  release: string | null;
+  changed: "before" | null;
+  answers_before_start?: number;
+  previous?: string;
+  check_deploy?: boolean;
+  answers_with_release?: number;
+  later?: string;
+  link: string | null;
 }
 
 export interface SeriesPoint {

@@ -189,6 +189,69 @@ def version_changes(baseline, incident, incident_start, window_hours=2):
     return out, metadata
 
 
+_COMMIT = re.compile(r"[0-9a-f]{7,40}")
+
+
+def short_release(v):
+    """A commit id shortened to 7 characters; any other release label as it is."""
+    return v[:7] if _COMMIT.fullmatch(v or "") and len(v) > 7 else v
+
+
+def commit_link(repo_url, release):
+    """The commit's page when the release is a commit id and the repository is known, else None."""
+    if not repo_url or not _COMMIT.fullmatch(release or ""):
+        return None
+    return f"{repo_url}/commits/{release}" if "bitbucket.org" in repo_url else f"{repo_url}/commit/{release}"
+
+
+def release_context(baseline, incident, incident_start, versions):
+    """Phase 44 (A2): the release (deployed commit or deploy id) as context for an incident that an
+    existing detector opened. No check runs on it, and it never changes the cause or the confidence.
+    None when no answer carries a release, so notes without one stay exactly as they were.
+    versions: the prompt/model changes found near the start (version_changes)."""
+    rows = sorted((r for r in list(baseline) + list(incident) if isinstance(r.get("ts"), datetime)),
+                  key=lambda r: r["ts"])
+    if not any(r.get("release_label") for r in rows) or not isinstance(incident_start, datetime):
+        return None
+    before = [r for r in rows if r["ts"] < incident_start]
+    after = [r for r in rows if r["ts"] >= incident_start]
+    labelled = [r for r in before if r.get("release_label")]
+    at = labelled[-1]["release_label"] if labelled else None
+    repo = next((r.get("repo_url") for r in reversed(rows) if r.get("repo_url")), None)
+    out = {"release": at, "repo_url": repo}
+    older = [r for r in labelled if r["release_label"] != at]
+    if at and older:
+        first = next(r for r in labelled if r["ts"] > older[-1]["ts"] and r["release_label"] == at)
+        n = sum(1 for r in before if r["ts"] >= first["ts"])
+        out.update(changed="before", first_seen=_fmt_ts(first["ts"]), answers_before_start=n,
+                   previous=older[-1]["release_label"])
+        text = (f"the incident started {n} {'answer' if n == 1 else 'answers'} after release "
+                f"`{short_release(at)}` (its first answer: {_fmt_ts(first['ts'])}; before it: "
+                f"`{short_release(older[-1]['release_label'])}`).")
+        out["check_deploy"] = not versions
+        if not versions:
+            text += " No prompt_version or model_version change was seen, so check this deploy first."
+    elif at:
+        out.update(changed=None, answers_with_release=len(labelled))
+        text = (f"`{short_release(at)}` (no release change in the {len(labelled)} "
+                f"{'answer' if len(labelled) == 1 else 'answers'} before the incident that carry one).")
+    else:
+        out.update(changed=None)
+        text = None
+    later = next((r for r in after if r.get("release_label") and r["release_label"] != at), None)
+    if later:
+        out.update(later=later["release_label"], later_at=_fmt_ts(later["ts"]))
+        more = (f"changed to `{short_release(later['release_label'])}` at {_fmt_ts(later['ts'])}, "
+                "after the incident started.")
+        text = f"{text} Then the release {more}" if text else more
+    if not text:
+        return None
+    link = commit_link(repo, at if out.get("changed") == "before" or not out.get("later") else out["later"])
+    out["link"] = link
+    out["text"] = text + (f" {link}" if link else "")
+    return out
+
+
 def similar_past_incidents(past, cause):
     """Earlier finished investigations of this company with the same cause."""
     same = [p for p in past if p.get("cause") == cause and cause not in ("unknown",)]
@@ -338,6 +401,8 @@ def slack_text(company_name, inv_id, report, written_by, pack, rules_line="Rules
     for cl in report["claims"]:
         refs = f" _({', '.join(cl['evidence_ids'])})_" if cl["evidence_ids"] else ""
         lines.append(f"- {cl['text']}{refs}")
+    if (pack.get("release") or {}).get("text"):      # phase 44: context only, absent without a release
+        lines.append(f"*Release:* {pack['release']['text'][0].upper()}{pack['release']['text'][1:]}")
     lines += ["",
               "*Example requests:* " + ", ".join(f"`{i}`" for i in report["example_ids"]),
               f"*Suggested check:* {report['suggested_check']}",
@@ -386,6 +451,9 @@ def analyse(company_name, incident_start, baseline, incident, past, trigger=None
     pack["trigger"] = (f"version regression on {trigger['field']} '{trigger['value']}'" if trigger
                        else "flagged answers in the last 30 minutes")
     pack["affected_label"] = (f"answers on {trigger['field']} '{trigger['value']}'" if trigger else "flagged answers")
+    release = release_context(baseline, incident, incident_start, versions)
+    if release:
+        pack["release"] = release       # never sent to an LLM (investigation.llm_pack)
     return pack
 
 

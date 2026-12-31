@@ -33,9 +33,10 @@ VERSION_FIELDS = ("prompt_version", "model_version")
 _INC_COLS = ("id", "company_id", "status", "severity", "opened_at", "last_signal_at", "closed_at",
              "flapping", "reopen_count", "signal_count", "reasons", "slack_messages")
 _WINDOW_KEYS = ["id", "request_id", "ts", "prompt", "response", "is_anomaly", "similarity", "status",
-                "prompt_version", "model_version", "latency_ms", "prompt_embedding", "response_embedding"]
+                "prompt_version", "model_version", "latency_ms", "prompt_embedding", "response_embedding",
+                "release_label", "repo_url"]
 _WINDOW_COLS = ("id, request_id, ts, prompt, response, is_anomaly, similarity, status, prompt_version, "
-                "model_version, latency_ms, prompt_embedding, response_embedding")
+                "model_version, latency_ms, prompt_embedding, response_embedding, release_label, repo_url")
 NOT_FAILED = ("trim(coalesce(response, '')) <> '' AND lower(coalesce(status, '')) NOT IN "
               "('error', 'timeout', 'failed', 'failure')")
 

@@ -169,5 +169,85 @@ class LocalStore(unittest.TestCase):
         store.close()
 
 
+def rows(spec, t0, step=2):
+    """spec: [(release, flagged)] oldest first, one answer every `step` minutes."""
+    return [{"id": i, "request_id": f"r{i}", "ts": t0 + timedelta(minutes=step * i), "prompt": f"question {i}",
+             "response": f"answer number {i} about the order", "is_anomaly": int(f), "similarity": 0.9, "status": "ok",
+             "prompt_version": "v1", "model_version": "m1", "latency_ms": None, "prompt_embedding": None,
+             "response_embedding": None, "release_label": rel, "repo_url": "https://github.com/acme/bot" if rel else None}
+            for i, (rel, f) in enumerate(spec)]
+
+
+class ReleaseNote(unittest.TestCase):
+    """Phase 44 (A2): the release as context in the note. No check runs on it."""
+    A, B, C = "a" * 40, "b" * 40, "c" * 40
+    T0 = datetime(2026, 12, 31, 10, 0, tzinfo=timezone.utc)
+
+    def split(self, spec, start_index):
+        all_rows = rows(spec, self.T0)
+        return all_rows[:start_index], all_rows[start_index:], all_rows[start_index]["ts"]
+
+    def test_deploy_before_the_incident(self):
+        from shiftlens.engine import notes
+        base, inc, start = self.split([(self.A, 0)] * 10 + [(self.B, 0)] * 4 + [(self.B, 1)] * 6, 14)
+        r = notes.release_context(base, inc, start, versions=[])
+        self.assertEqual((r["changed"], r["answers_before_start"], r["previous"], r["check_deploy"]), ("before", 4, self.A, True))
+        self.assertEqual(r["text"], "the incident started 4 answers after release `bbbbbbb` (its first answer: 10:20 UTC; "
+                                    "before it: `aaaaaaa`). No prompt_version or model_version change was seen, so check "
+                                    "this deploy first. https://github.com/acme/bot/commit/" + self.B)
+        r2 = notes.release_context(base, inc, start, versions=[{"id": "V1"}])
+        self.assertFalse(r2["check_deploy"])
+        self.assertNotIn("check this deploy", r2["text"])
+
+    def test_no_change_and_a_change_during_the_incident(self):
+        from shiftlens.engine import notes
+        base, inc, start = self.split([(self.A, 0)] * 8 + [(self.A, 1)] * 3 + [(self.C, 1)] * 3, 8)
+        r = notes.release_context(base, inc, start, versions=[])
+        self.assertIsNone(r["changed"])
+        self.assertEqual(r["text"], "`aaaaaaa` (no release change in the 8 answers before the incident that carry one). "
+                                    "Then the release changed to `ccccccc` at 10:22 UTC, after the incident started. "
+                                    "https://github.com/acme/bot/commit/" + self.C)
+
+    def test_deploy_ids_get_no_link_and_no_release_means_no_note(self):
+        from shiftlens.engine import notes
+        base, inc, start = self.split([("web-v41", 0)] * 5 + [("web-v42", 0)] * 2 + [("web-v42", 1)] * 3, 7)
+        for r in base + inc:
+            r["repo_url"] = None
+        r = notes.release_context(base, inc, start, versions=[])
+        self.assertIsNone(r["link"])
+        self.assertIn("release `web-v42`", r["text"])
+        base, inc, start = self.split([(None, 0)] * 6 + [(None, 1)] * 4, 6)
+        self.assertIsNone(notes.release_context(base, inc, start, versions=[]))
+        self.assertEqual(notes.commit_link("https://bitbucket.org/acme/bot", self.A), "https://bitbucket.org/acme/bot/commits/" + self.A)
+
+    def test_message_line_and_the_llm_never_sees_it(self):
+        import investigation
+        from shiftlens.engine import notes
+        spec = [(self.A, 0)] * 30 + [(self.B, 0)] * 2 + [(self.B, 1)] * 8
+        base, inc, start = self.split(spec, 32)
+        pack = notes.analyse("Shop bot", start, base, inc, past=[])
+        self.assertIn("release", pack)
+        self.assertNotIn("release", investigation.llm_pack(pack))
+        report = notes.rules_only_report(pack)
+        text = notes.slack_text("Shop bot", 5, report, "rules", pack)
+        self.assertIn("*Release:* The incident started 2 answers after release `bbbbbbb`", text)
+        # the same answers without a release: no line, and the text is what it was before phase 44
+        plain_base, plain_inc, _ = self.split([(None, f) for _, f in spec], 32)
+        plain = notes.analyse("Shop bot", start, plain_base, plain_inc, past=[])
+        self.assertNotIn("release", plain)
+        plain_text = notes.slack_text("Shop bot", 5, notes.rules_only_report(plain), "rules", plain)
+        self.assertNotIn("Release", plain_text)
+        self.assertEqual(text.replace("\n" + next(l for l in text.splitlines() if l.startswith("*Release:*")), ""), plain_text)
+        # and the note's cause does not depend on the release
+        self.assertEqual(report["cause"], notes.rules_only_report(plain)["cause"])
+
+    def test_discord_keeps_the_release_and_link(self):
+        from shiftlens.engine.notify import to_discord
+        line = ("*Release:* The incident started 4 answers after release `bbbbbbb` (its first answer: 10:20 UTC). "
+                "https://github.com/acme/bot/commit/" + self.B)
+        self.assertEqual(to_discord(line), "**Release:** The incident started 4 answers after release `bbbbbbb` "
+                                           "(its first answer: 10:20 UTC). https://github.com/acme/bot/commit/" + self.B)
+
+
 if __name__ == "__main__":
     unittest.main()

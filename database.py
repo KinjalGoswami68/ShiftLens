@@ -1395,12 +1395,14 @@ def change_point(rows):
 
 
 _WINDOW_COLS = """id, request_id, "timestamp", prompt, response, is_anomaly, similarity, status,
-                  prompt_version, model_version, latency_ms, prompt_embedding, response_embedding"""
+                  prompt_version, model_version, latency_ms, prompt_embedding, response_embedding,
+                  release_label, repo_url"""
 
 
 def _window_rows(cursor):
     keys = ["id", "request_id", "ts", "prompt", "response", "is_anomaly", "similarity", "status",
-            "prompt_version", "model_version", "latency_ms", "prompt_embedding", "response_embedding"]
+            "prompt_version", "model_version", "latency_ms", "prompt_embedding", "response_embedding",
+            "release_label", "repo_url"]
     return [dict(zip(keys, r)) for r in cursor.fetchall()]
 
 

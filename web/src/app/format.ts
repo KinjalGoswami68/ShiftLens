@@ -10,6 +10,9 @@ export function when(iso: string | null | undefined): string {
 }
 
 /** Removes clock times and time zones from server text ("at 09:19 UTC", "14:49 IST"). */
+/** A commit id shortened to 7 characters; any other release label as it is. */
+export const shortRelease = (v: string) => (/^[0-9a-f]{8,40}$/.test(v) ? v.slice(0, 7) : v);
+
 export function noTimes(s: string): string {
   return s.replace(/\s*,?\s*(?:at\s+)?\b\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:UTC|IST|GMT))?\b/g, "").replace(/\s+([.,;])/g, "$1");
 }
