@@ -43,9 +43,12 @@ MODELS = {
     "minicheck-deberta": {"repo": "lytang/MiniCheck-DeBERTa-v3-Large", "kind": "pair", "label": 1},
     # MiniCheck Flan-T5: first decoder step, token 3 = not supported, 209 = supported.
     "minicheck-flant5": {"repo": "lytang/MiniCheck-Flan-T5-Large", "kind": "t5gen"},
-    # Plain NLI cross-encoder (small baseline): score = P(entailment).
-    "nli-xsmall": {"repo": "cross-encoder/nli-deberta-v3-xsmall", "kind": "pair", "label": "entailment"},
+    # NLI cross-encoders: two scores, P(entailment) and 1 - P(contradiction). The second one is the
+    # "only flag contradictions, not missing details" mode.
+    "nli-xsmall": {"repo": "cross-encoder/nli-deberta-v3-xsmall", "kind": "nli"},
+    "nli-base": {"repo": "cross-encoder/nli-deberta-v3-base", "kind": "nli"},
 }
+FALSE_TARGETS = (0.05, 0.10, 0.20)   # false-flag rates on normal training answers that set the thresholds
 HHEM_PROMPT = ("<pad> Determine if the hypothesis is true given the premise?\n\n"
                "Premise: {text1}\n\nHypothesis: {text2}")
 T5GEN_PROMPT = "premise: {text1} hypothesis: {text2}"
@@ -135,13 +138,15 @@ def export(name, out):
             def forward(self, input_ids, attention_mask):
                 logits = self.m(input_ids=input_ids, attention_mask=attention_mask).logits[:, 0, :]
                 return torch.softmax(logits, -1)[:, 1:2]
-    elif spec["kind"] == "pair":
+    elif spec["kind"] in ("pair", "nli"):
         model = AutoModelForSequenceClassification.from_pretrained(spec["repo"], revision=info["sha"])
         tok = AutoTokenizer.from_pretrained(spec["repo"], revision=info["sha"], use_fast=True)
         id2label = {int(k): str(v) for k, v in model.config.id2label.items()}
-        lab = spec["label"]
-        idx = lab if isinstance(lab, int) else {v.lower(): k for k, v in id2label.items()}[lab]
-        meta.update(id2label=id2label, supported_index=idx, max_tokens=MAX_PAIR_TOKENS)
+        by_name = {v.lower(): k for k, v in id2label.items()}
+        idx = spec["label"] if spec["kind"] == "pair" else by_name["entailment"]
+        con = by_name.get("contradiction") if spec["kind"] == "nli" else None
+        meta.update(id2label=id2label, supported_index=idx, max_tokens=MAX_PAIR_TOKENS,
+                    columns=["supported"] + (["not_contradicted"] if con is not None else []))
 
         class Wrap(torch.nn.Module):
             def __init__(self):
@@ -149,8 +154,10 @@ def export(name, out):
                 self.m = model
 
             def forward(self, input_ids, attention_mask):
-                logits = self.m(input_ids=input_ids, attention_mask=attention_mask).logits
-                return torch.softmax(logits, -1)[:, idx:idx + 1]
+                p = torch.softmax(self.m(input_ids=input_ids, attention_mask=attention_mask).logits, -1)
+                if con is None:
+                    return p[:, idx:idx + 1]
+                return torch.stack([p[:, idx], 1 - p[:, con]], 1)
     else:  # t5gen
         model = AutoModelForSeq2SeqLM.from_pretrained(spec["repo"], revision=info["sha"])
         tok = AutoTokenizer.from_pretrained(spec["repo"], revision=info["sha"])
@@ -228,7 +235,7 @@ def model_path(folder, variant):
 class Checker:
     """Scores (premise, claim) pairs with onnxruntime + tokenizers only."""
 
-    def __init__(self, folder, variant="int8", threads=4, arena=True):
+    def __init__(self, folder, variant="int8", threads=4, arena=True, column=0):
         import onnxruntime as ort
         from tokenizers import Tokenizer
         folder = Path(folder)
@@ -247,6 +254,7 @@ class Checker:
         if not self.template:
             self.tok.enable_truncation(max_length=self.max, strategy="only_first")
         self.pad = self.meta["pad_id"]
+        self.column = column
 
     def encode(self, premise, claim):
         if self.template:
@@ -270,7 +278,7 @@ class Checker:
             for row, i in enumerate(idx):
                 ids[row, :len(encs[i])] = encs[i]
                 mask[row, :len(encs[i])] = 1
-            out[idx] = self.sess.run(None, {"input_ids": ids, "attention_mask": mask})[0][:, 0]
+            out[idx] = self.sess.run(None, {"input_ids": ids, "attention_mask": mask})[0][:, self.column]
         return out
 
 
@@ -346,14 +354,15 @@ def thresholds(scores, labels):
     """From training answers: 'fp10' keeps false flags on clean answers at or below 10%;
     'best_f1' maximises F1. An item is flagged when its score is below the threshold."""
     clean = sorted(s for s, y in zip(scores, labels) if not y)
-    fp10 = clean[int(0.10 * len(clean))] if clean else 0.5
+    out = {f"fp{int(t * 100):02d}": (clean[int(t * len(clean))] if clean else 0.5) for t in FALSE_TARGETS}
     best, best_f1 = 0.5, -1.0
     for v in sorted(set(scores)):
         t = v + 1e-9
         f = confusion(scores, labels, t)["f1"] or 0.0
         if f > best_f1:
             best, best_f1 = t, f
-    return {"fp10": fp10, "best_f1": best}
+    out["best_f1"] = best
+    return out
 
 
 def confusion(scores, labels, thr):
@@ -453,14 +462,17 @@ def run_set(checker, items, mode, premise_key="docs"):
 
 def summarise(res, thr, sent_thr=None):
     out = {"n": len(res["scores"]), "problems": sum(res["labels"]), "auroc": auroc(res["scores"], res["labels"]),
+           "at_fp05": confusion(res["scores"], res["labels"], thr["fp05"]),
            "at_fp10": confusion(res["scores"], res["labels"], thr["fp10"]),
+           "at_fp20": confusion(res["scores"], res["labels"], thr["fp20"]),
            "at_best_f1": confusion(res["scores"], res["labels"], thr["best_f1"]),
            "ms_per_answer": res["ms_per_answer"], "pairs": res["pairs"]}
     if res["sent_scores"]:
         out["sentences"] = {"n": len(res["sent_scores"]), "problems": sum(res["sent_labels"]),
                             "auroc": auroc(res["sent_scores"], res["sent_labels"])}
         if sent_thr:
-            out["sentences"]["at_fp10"] = confusion(res["sent_scores"], res["sent_labels"], sent_thr["fp10"])
+            for k in ("fp05", "fp10", "fp20"):
+                out["sentences"][f"at_{k}"] = confusion(res["sent_scores"], res["sent_labels"], sent_thr[k])
     return out
 
 
@@ -565,7 +577,9 @@ def measure(name, folder, data, size, out):
     for mode in ("sentence", "whole"):
         r = run_set(checker, spots, mode)
         res["spot_checks"][mode] = {"auroc": auroc(r["scores"], r["labels"]),
+                                    "at_fp05": confusion(r["scores"], r["labels"], thr[mode]["fp05"]),
                                     "at_fp10": confusion(r["scores"], r["labels"], thr[mode]["fp10"]),
+                                    "at_fp20": confusion(r["scores"], r["labels"], thr[mode]["fp20"]),
                                     "at_best_f1": confusion(r["scores"], r["labels"], thr[mode]["best_f1"]),
                                     "ms_per_answer": r["ms_per_answer"]}
     write_json(out, res)
@@ -587,6 +601,37 @@ def measure(name, folder, data, size, out):
             "auroc": auroc(r["scores"], r["labels"]),
             "at_fp10": confusion(r["scores"], r["labels"], thr["sentence"]["fp10"]),
             "rule_would_check": f"{sum(kept)} of {len(sub)}", "ms_per_answer": r["ms_per_answer"]}
+        write_json(out, res)
+
+    # "Only flag contradictions, not missing details": NLI models only (the others give one score).
+    if "not_contradicted" in meta.get("columns", []):
+        con = Checker(folder, "int8", threads=4, column=1)
+        res["contradiction_only"] = c = {}
+        cthr = {}
+        for mode in ("sentence", "whole"):
+            tr = run_set(con, qa_train, mode)
+            cthr[mode] = thresholds(tr["scores"], tr["labels"])
+            if mode == "sentence":
+                cthr["sent"] = thresholds(tr["sent_scores"], tr["sent_labels"])
+        c["thresholds"] = {k: {a: round(b, 4) for a, b in v.items()} for k, v in cthr.items()}
+        t = run_set(con, qa_test, "sentence")
+        c["qa_test_sentence"] = summarise(t, cthr["sentence"], cthr["sent"])
+        by_type = {}
+        for it, sc in zip(qa_test, t["scores"]):
+            for lt in sorted({x[2] for x in it["spans"]}):
+                d = by_type.setdefault(lt, [0, 0])
+                d[1] += 1
+                d[0] += sc < cthr["sentence"]["fp10"]
+        c["qa_test_sentence"]["caught_by_label_type_at_fp10"] = {k: f"{a} of {b}" for k, (a, b) in by_type.items()}
+        c["qa_test_whole"] = summarise(run_set(con, qa_test, "whole"), cthr["whole"])
+        c["summary_test_sentence"] = summarise(run_set(con, sum_test, "sentence"), cthr["sentence"], cthr["sent"])
+        c["spot_checks"] = {}
+        for mode in ("sentence", "whole"):
+            r = run_set(con, spots, mode)
+            c["spot_checks"][mode] = {"auroc": auroc(r["scores"], r["labels"]),
+                                      **{f"at_{k}": confusion(r["scores"], r["labels"], cthr[mode][k])
+                                         for k in ("fp05", "fp10", "fp20")}}
+        del con
         write_json(out, res)
 
     # fp32 against int8 on the same answers.
@@ -643,15 +688,22 @@ def report(folder):
         if "model" in d and "meta" in d:
             rows.append(d)
     lines = ["# Grounding study (E0)", "",
-             "| model | licence | int8 download MB | extra memory MB (int8, next to bge) | RAGTruth QA AUROC (sentence) | caught / false flags at <=10% train false flags | spot-checks caught / false |",
-             "|---|---|---|---|---|---|---|"]
+             "Thresholds are set on RAGTruth training answers so that at most 10% of normal training answers "
+             "are flagged, then applied unchanged to the test answers and to our Volt fixtures.", "",
+             "| model | RAGTruth QA: normal answers flagged | RAGTruth QA: answers with a problem caught | AUROC | "
+             "Volt fixtures: unaltered answers flagged | Volt fixtures: altered answers caught | int8 download MB | "
+             "extra memory MB next to bge |",
+             "|---|---|---|---|---|---|---|---|"]
     for d in rows:
         mem = next((m for m in d.get("memory", []) if m.get("with_bge")), {})
-        qa = d.get("qa_test_sentence", {})
-        sp = d.get("spot_checks", {}).get("sentence", {}).get("at_fp10", {})
-        fp = qa.get("at_fp10", {})
-        lines.append(f"| {d['model']} | {d['meta'].get('licence')} | {d.get('download_int8_mb')} | {mem.get('extra_mb')} | "
-                     f"{qa.get('auroc')} | {fp.get('caught')} / {fp.get('false_flags')} | {sp.get('caught')} / {sp.get('false_flags')} |")
+        for label, block in (("", d), (" (contradictions only)", d.get("contradiction_only"))):
+            if not block:
+                continue
+            qa = block.get("qa_test_sentence", {})
+            fp = qa.get("at_fp10", {})
+            sp = block.get("spot_checks", {}).get("sentence", {}).get("at_fp10", {})
+            lines.append(f"| {d['model']}{label} | {fp.get('false_flags')} | {fp.get('caught')} | {qa.get('auroc')} | "
+                         f"{sp.get('false_flags')} | {sp.get('caught')} | {d.get('download_int8_mb')} | {mem.get('extra_mb')} |")
     text = "\n".join(lines) + "\n"
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
@@ -705,6 +757,7 @@ if __name__ == "__main__":
         import traceback
         lines = traceback.format_exc().strip().splitlines()
         # logs need a sign-in; an annotation can be read through the public API
-        text = "\n".join(lines[-25:]).replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+        keep = lines if len(lines) <= 40 else lines[:15] + ["..."] + lines[-25:]
+        text = "\n".join(keep).replace("%", "%25").replace("\r", "").replace("\n", "%0A")
         print(f"::error title=study {' '.join(sys.argv[1:3])}::{text}", flush=True)
         raise

@@ -20,7 +20,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  STUDY_SIZE: smoke            # smoke: a few answers per set; full: the whole RAGTruth QA test split
+  STUDY_SIZE: full             # smoke: a few answers per set; full: the whole RAGTruth QA test split
   RAGTRUTH: https://raw.githubusercontent.com/ParticleMedia/RAGTruth/main/dataset
 
 jobs:
@@ -30,7 +30,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [minicheck-deberta, nli-xsmall]   # debug run: the two that failed to export
+        model: [hhem, minicheck-roberta, minicheck-deberta, minicheck-flant5, nli-xsmall, nli-base]
+        include:   # HHEM's own model code needs transformers 4; DeBERTa-v2 does not load with it here
+          - {model: hhem, transformers: "transformers>=4.46,<5"}
+          - {model: minicheck-roberta, transformers: "transformers>=4.46,<5"}
+          - {model: minicheck-flant5, transformers: "transformers>=4.46,<5"}
+          - {model: minicheck-deberta, transformers: "transformers>=5"}
+          - {model: nli-xsmall, transformers: "transformers>=5"}
+          - {model: nli-base, transformers: "transformers>=5"}
     steps:
       - uses: actions/checkout@v7
 
@@ -47,7 +54,7 @@ jobs:
         run: |
           python -m venv "$RUNNER_TEMP/exp"
           "$RUNNER_TEMP/exp/bin/pip" install -q torch --index-url https://download.pytorch.org/whl/cpu
-          "$RUNNER_TEMP/exp/bin/pip" install -q "transformers>=4.46,<5" sentencepiece protobuf onnx onnxscript onnxruntime==1.31.1
+          "$RUNNER_TEMP/exp/bin/pip" install -q "${{ matrix.transformers }}" sentencepiece protobuf onnx onnxscript onnxruntime==1.31.1
           "$RUNNER_TEMP/exp/bin/python" scripts/grounding_study/study.py export ${{ matrix.model }} --out "$RUNNER_TEMP/m"
           rm -rf ~/.cache/huggingface "$RUNNER_TEMP/exp"
           du -sh "$RUNNER_TEMP/m" "$RUNNER_TEMP/m/fp32"
@@ -57,6 +64,7 @@ jobs:
           python-version: "3.14"    # what Render runs (.python-version)
 
       - name: Measure (onnxruntime, tokenizers and numpy only, no torch)
+        id: measure
         run: |
           python -m venv "$RUNNER_TEMP/run"
           "$RUNNER_TEMP/run/bin/pip" install -q onnxruntime==1.31.1 numpy==2.5.4 tokenizers fastembed==0.9.1
@@ -67,7 +75,7 @@ jobs:
             --dir "$RUNNER_TEMP/m" --data "$RUNNER_TEMP/rt" --size "$STUDY_SIZE" --out "$RUNNER_TEMP/res/${{ matrix.model }}.json"
 
       - name: Render-sized run (Docker, 0.1 CPU, 512 MB)
-        if: always()
+        if: steps.measure.outcome == 'success'
         run: |
           python -m pip install -q --target "$RUNNER_TEMP/pydeps" onnxruntime==1.31.1 numpy==2.5.4 tokenizers fastembed==0.9.1
           set +e
@@ -76,10 +84,13 @@ jobs:
             python:3.14-slim python scripts/grounding_study/study.py render --dir /t/m --out /t/res/render-${{ matrix.model }}.json
           echo "docker exit: $? (137 = out of memory, 124 = over 25 minutes)" | tee "$RUNNER_TEMP/res/render-${{ matrix.model }}.exit"
 
-      - name: Post results as notices
+      - name: Post results as notices (at most 10 per step)
+        if: always()
+        run: python scripts/grounding_study/study.py emit "$RUNNER_TEMP/res/${{ matrix.model }}.json" --title "grounding ${{ matrix.model }}"
+
+      - name: Post the Render-sized run as notices
         if: always()
         run: |
-          python scripts/grounding_study/study.py emit "$RUNNER_TEMP/res/${{ matrix.model }}.json" --title "grounding ${{ matrix.model }}"
           python scripts/grounding_study/study.py emit "$RUNNER_TEMP/res/render-${{ matrix.model }}.json" --title "render ${{ matrix.model }}"
           echo "::notice title=render exit ${{ matrix.model }}::$(cat "$RUNNER_TEMP/res/render-${{ matrix.model }}.exit" 2>/dev/null || echo none)"
 
