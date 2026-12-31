@@ -4,12 +4,14 @@ import asyncio
 import importlib
 import io
 import json
+import logging
 import os
 import sys
 import tempfile
 import time
 import types
 import unittest
+from unittest import mock
 import urllib.error
 from contextlib import redirect_stderr
 from pathlib import Path
@@ -45,6 +47,10 @@ def fake_openai():
         def create(self, **kwargs):
             if kwargs.get("fail"):
                 raise RuntimeError("provider down")
+            if kwargs.get("raw"):          # what with_raw_response / with_streaming_response return
+                return Obj(http_response=Obj(status_code=200), parse=lambda: completion("Hello!"))
+            if kwargs.get("odd"):          # a reply shape ShiftLens does not know
+                return Obj(text="Hello!")
             asks = kwargs.get("tools") and kwargs["messages"][-1]["role"] == "user"
             if kwargs.get("stream"):
                 if asks:
@@ -228,6 +234,55 @@ class SDK(unittest.TestCase):
         wrapped = time.perf_counter() - t0
         self.assertLess((wrapped - base) / n * 1000, 1.0)
         self.sl.flush(10)
+
+    def notices(self, run):
+        logger = logging.getLogger("shiftlens")
+        with self.assertLogs(logger, "WARNING") as cm:
+            run()
+            logger.warning("end")
+        return [r for r in cm.output if "ShiftLens:" in r]
+
+    def test_raw_response_is_not_recorded_as_an_empty_answer(self):
+        """0.4.0 fix: with_raw_response / with_streaming_response used to be recorded as an empty
+        answer with status ok. Now nothing is recorded and the developer is told once, in a log line."""
+        self.sl.init(api_key="sk-test"); self.sl.auto()
+        c = self.oa.Completions()
+        out = []
+        logged = self.notices(lambda: out.extend(c.create(model="m", messages=MSGS, raw=True) for _ in range(3)))
+        self.assertEqual(out[0].parse().choices[0].message.content, "Hello!")   # the app's object, unchanged
+        self.sl.flush(5); time.sleep(0.1)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(len(logged), 1)
+        self.assertIn("openai chat.completions.create() returned a raw HTTP response", logged[0])
+        self.assertIn("call shiftlens.track(question, answer) after it", logged[0])
+
+    def test_unrecognised_reply_is_not_recorded_and_the_developer_is_told_once(self):
+        self.sl.init(api_key="sk-test"); self.sl.auto()
+        c = self.oa.Completions()
+        logged = self.notices(lambda: [c.create(model="m", messages=MSGS, odd=True) for _ in range(2)])
+        self.sl.flush(5); time.sleep(0.1)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(len(logged), 1)
+        self.assertIn("does not recognise (Obj)", logged[0])
+        c.create(model="m", messages=MSGS)                    # a normal reply is still recorded
+        self.assertEqual(self.wait_sent(1)[0]["response"], "Hello!")
+
+    def test_notice_never_breaks_the_call(self):
+        """Even a broken logging setup cannot reach the app."""
+        self.sl.init(api_key="sk-test"); self.sl.auto()
+        with mock.patch.object(self.sl._log, "warning", side_effect=RuntimeError("bad handler")):
+            out = self.oa.Completions().create(model="m", messages=MSGS, odd=True)
+        self.assertEqual(out.text, "Hello!")
+
+    def test_a_wrapped_helper_that_calls_create_records_once(self):
+        """parse() is wrapped too; if a library's helper calls create() inside, only the outer call counts."""
+        self.oa.Completions.parse = lambda self, **kw: self.create(**kw)
+        self.sl.init(api_key="sk-test")
+        self.assertIn("openai.Completions.parse", self.sl.auto())
+        self.oa.Completions().parse(model="m", messages=MSGS)
+        self.assertEqual(len(self.wait_sent(1)), 1)
+        time.sleep(0.2)
+        self.assertEqual(len(self.sent), 1)
 
     def test_one_call_setup_registers_once_saves_key_never_prints_it(self):
         calls = []

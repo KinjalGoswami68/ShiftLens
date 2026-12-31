@@ -28,10 +28,10 @@ never raised to the caller; a wrapped client returns exactly what it returned be
 answer carries a request_id, so a retry cannot store it twice. `context` (e.g. RAG documents)
 is used by the server for a spot-check and never stored.
 """
-import atexit, json, os, queue, socket, sys, threading, time, urllib.error, urllib.request, uuid
+import atexit, contextvars, json, logging, os, queue, socket, sys, threading, time, urllib.error, urllib.request, uuid
 from pathlib import Path
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 APP_URL = "https://shiftlens.pages.dev/app/"
 MAX_QUEUE = 1000          # answers waiting to be sent; beyond this they are dropped and counted
 CONTEXT_MAX = 8000        # characters of context sent per answer
@@ -652,64 +652,192 @@ class _Stream:
         return getattr(self._inner, name)
 
 
-def _after(result, kwargs, t0, adapter):
+# What each reader expects back; anything else is not recorded (and the developer is told once).
+_ChatAdapter.recognises = staticmethod(lambda r: hasattr(r, "choices"))
+_ResponsesAdapter.recognises = staticmethod(lambda r: hasattr(r, "output") and hasattr(r, "status"))
+_AnthropicAdapter.recognises = staticmethod(lambda r: hasattr(r, "content") and hasattr(r, "stop_reason"))
+
+_log = logging.getLogger("shiftlens")
+_noticed = set()
+_inside = contextvars.ContextVar("shiftlens_inside", default=False)   # a wrapped call is running
+
+
+def _notice(label, why):
+    """Tell the developer once per call type, through logging (never raises into the app; with no
+    logging set up it prints to stderr; silence it with logging.getLogger("shiftlens").setLevel("ERROR")).
+    Not the warnings module: apps run with -W error or pytest's filterwarnings=error would turn it
+    into an exception."""
+    try:
+        if (label, why) in _noticed:
+            return
+        _noticed.add((label, why))
+        _log.warning("ShiftLens: %s %s, so it is not tracked; call shiftlens.track(question, answer) "
+                     "after it. (shown once)", label, why)
+    except Exception:
+        pass
+
+
+def _is_raw(result):
+    """A raw HTTP response (with_raw_response / with_streaming_response): its body belongs to the
+    app, so ShiftLens does not read it."""
+    return hasattr(result, "http_response")
+
+
+def _after(result, kwargs, t0, adapter, label="this call"):
     """What a wrapped call returns: the library's own result, or a pass-through stream wrapper."""
+    if _is_raw(result):
+        _notice(label, "returned a raw HTTP response (with_raw_response or with_streaming_response)")
+        return result
     if kwargs.get("stream"):
         try:
             return _Stream(iter(result) if not hasattr(result, "__next__") and not hasattr(result, "__anext__")
                            else result, kwargs, t0, adapter)
         except Exception:
+            _notice(label, f"returned a stream ShiftLens does not recognise ({type(result).__name__})")
             return result
     try:
-        if not adapter.is_step(result):      # a tool-call reply is a step, not an answer
+        if not adapter.recognises(result):
+            _notice(label, f"returned a reply ShiftLens does not recognise ({type(result).__name__})")
+        elif not adapter.is_step(result):      # a tool-call reply is a step, not an answer
             _record(kwargs, adapter.answer(result), t0, model=getattr(result, "model", None), adapter=adapter)
     except Exception:
         pass
     return result
 
 
-def _wrap_sync(orig, adapter=_ChatAdapter):
+def _wrap_sync(orig, adapter=_ChatAdapter, label="this call"):
     def create(self, *args, **kwargs):
-        t0 = time.monotonic()
+        if _inside.get():                    # called from inside another wrapped call: counted there
+            return orig(self, *args, **kwargs)
+        t0, token = time.monotonic(), _inside.set(True)
         try:
             result = orig(self, *args, **kwargs)
         except Exception:
             _record(kwargs, "", t0, status="error", adapter=adapter)
             raise
-        return _after(result, kwargs, t0, adapter)
+        finally:
+            _inside.reset(token)
+        return _after(result, kwargs, t0, adapter, label)
     create.__shiftlens__ = True
     create.__wrapped__ = orig
     return create
 
 
-def _wrap_async(orig, adapter=_ChatAdapter):
+def _wrap_async(orig, adapter=_ChatAdapter, label="this call"):
     async def create(self, *args, **kwargs):
-        t0 = time.monotonic()
+        if _inside.get():
+            return await orig(self, *args, **kwargs)
+        t0, token = time.monotonic(), _inside.set(True)
         try:
             result = await orig(self, *args, **kwargs)
         except Exception:
             _record(kwargs, "", t0, status="error", adapter=adapter)
             raise
-        return _after(result, kwargs, t0, adapter)
+        finally:
+            _inside.reset(token)
+        return _after(result, kwargs, t0, adapter, label)
     create.__shiftlens__ = True
     create.__wrapped__ = orig
     return create
 
 
-# What auto() patches: (library, module, sync class, async class, adapter). Only the class's
-# `create` method is replaced, by a wrapper that calls the original first and returns its result.
+class _StreamManager:
+    """Anthropic messages.stream(): the library's own context manager, passed through. When the
+    `with` block ends, the final message the library itself assembled is recorded (or nothing, if
+    it was a tool step). The request is made on entering, so a failure there is recorded as an error."""
+
+    def __init__(self, inner, kwargs, adapter, label):
+        self._inner, self._kwargs, self._adapter, self._label = inner, kwargs, adapter, label
+        self._t0, self._stream = time.monotonic(), None
+
+    def _entered(self, stream):
+        self._stream = stream
+        return stream
+
+    def _failed(self):
+        _record(self._kwargs, "", self._t0, status="error", adapter=self._adapter)
+
+    def _finish(self, exc_type):
+        try:
+            if exc_type is not None:
+                if getattr(exc_type, "__module__", "").split(".")[0] in ("anthropic", "httpx", "httpx2"):
+                    self._failed()           # the provider or the connection failed mid-stream
+                return                       # the app's own code raised: no answer to record
+            msg = getattr(self._stream, "current_message_snapshot", None)
+            if msg is None or not self._adapter.recognises(msg):
+                _notice(self._label, "ended without a final message ShiftLens recognises")
+            elif not self._adapter.is_step(msg):
+                _record(self._kwargs, self._adapter.answer(msg), self._t0,
+                        model=getattr(msg, "model", None), adapter=self._adapter)
+        except Exception:
+            pass
+
+    def __enter__(self):
+        try:
+            return self._entered(self._inner.__enter__())
+        except Exception:
+            self._failed()
+            raise
+
+    def __exit__(self, *exc):
+        try:
+            return self._inner.__exit__(*exc)
+        finally:
+            self._finish(exc[0])
+
+    async def __aenter__(self):
+        try:
+            return self._entered(await self._inner.__aenter__())
+        except Exception:
+            self._failed()
+            raise
+
+    async def __aexit__(self, *exc):
+        try:
+            return await self._inner.__aexit__(*exc)
+        finally:
+            self._finish(exc[0])
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def _wrap_stream_manager(orig, adapter, label):
+    """messages.stream() is not a coroutine even on the async client: it returns a manager."""
+    def stream(self, *args, **kwargs):
+        manager = orig(self, *args, **kwargs)
+        try:
+            if hasattr(manager, "__enter__") or hasattr(manager, "__aenter__"):
+                return _StreamManager(manager, kwargs, adapter, label)
+            _notice(label, f"returned something ShiftLens does not recognise ({type(manager).__name__})")
+        except Exception:
+            pass
+        return manager
+    stream.__shiftlens__ = True
+    stream.__wrapped__ = orig
+    return stream
+
+
+# What auto() patches: (library, module, sync class, async class, adapter, methods, call name).
+# Only these methods of these classes are replaced, each by a wrapper that calls the original
+# first and returns its result unchanged. "stream" here is Anthropic's context-manager helper.
 _TARGETS = [
-    ("openai", "openai.resources.chat.completions", "Completions", "AsyncCompletions", _ChatAdapter),
-    ("groq", "groq.resources.chat.completions", "Completions", "AsyncCompletions", _ChatAdapter),
-    ("openai", "openai.resources.responses", "Responses", "AsyncResponses", _ResponsesAdapter),
-    ("anthropic", "anthropic.resources.messages", "Messages", "AsyncMessages", _AnthropicAdapter),
+    ("openai", "openai.resources.chat.completions", "Completions", "AsyncCompletions", _ChatAdapter,
+     ("create", "parse"), "chat.completions"),
+    ("groq", "groq.resources.chat.completions", "Completions", "AsyncCompletions", _ChatAdapter,
+     ("create",), "chat.completions"),
+    ("openai", "openai.resources.responses", "Responses", "AsyncResponses", _ResponsesAdapter,
+     ("create", "parse"), "responses"),
+    ("anthropic", "anthropic.resources.messages", "Messages", "AsyncMessages", _AnthropicAdapter,
+     ("create", "parse", "stream"), "messages"),
 ]
 
 
 def auto(prompt_version=None, mode=None, **init_kwargs):
     """Track every chat completion of the OpenAI and Groq Python clients, every OpenAI Responses
-    API call and every Anthropic messages.create call (sync, async, streaming with stream=True).
-    Libraries that are not installed are skipped.
+    API call and every Anthropic messages call (sync, async, streaming with stream=True, and the
+    parse() and stream() helpers). Libraries that are not installed are skipped. A raw response
+    (with_raw_response, with_streaming_response) is not tracked: one log line says so, once.
     Returns what was patched.
     prompt_version: name of your current prompt ("v1"); change it when you change the prompt.
     Calling auto() again with a new value switches to it."""
@@ -717,19 +845,22 @@ def auto(prompt_version=None, mode=None, **init_kwargs):
     if prompt_version is not None:
         _cfg["prompt_version"] = _clean_version(prompt_version)
     init(mode=mode, **init_kwargs)
-    for lib, module, sync_name, async_name, adapter in _TARGETS:
+    for lib, module, sync_name, async_name, adapter, methods, call in _TARGETS:
         try:
             mod = importlib.import_module(module)
         except Exception:
             continue
         for cls_name, wrap in ((sync_name, _wrap_sync), (async_name, _wrap_async)):
-            try:
-                cls = getattr(mod, cls_name, None)
-                orig = getattr(cls, "create", None) if cls else None
-                if orig is None or getattr(orig, "__shiftlens__", False):
+            for method in methods:
+                try:
+                    cls = getattr(mod, cls_name, None)
+                    orig = cls.__dict__.get(method) if cls else None
+                    if orig is None or getattr(orig, "__shiftlens__", False):
+                        continue
+                    label = f"{lib} {call}.{method}()"
+                    setattr(cls, method, _wrap_stream_manager(orig, adapter, label) if method == "stream"
+                            else wrap(orig, adapter, label))
+                    _state["patched"].append(f"{lib}.{cls_name}" + ("" if method == "create" else f".{method}"))
+                except Exception:
                     continue
-                setattr(cls, "create", wrap(orig, adapter))
-                _state["patched"].append(f"{lib}.{cls_name}")
-            except Exception:
-                continue
     return list(_state["patched"])

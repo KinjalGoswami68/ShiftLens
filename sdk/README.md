@@ -56,10 +56,15 @@ shiftlens.track(question, answer, model_version="gpt-oss-20b", prompt_version="v
   raised, and a wrapped client returns exactly what it returned before. A failed provider call
   is recorded with `status="error"` and the exception is re-raised unchanged.
 - `auto()` covers sync, async and streaming (`stream=True`) calls of `openai` (chat completions
-  and the Responses API), `groq` (chat completions) and `anthropic` (`messages.create`); libraries
-  that are not installed are skipped. A reply that asks your app to run a tool is a step, not an
-  answer, and is not sent. Not covered yet: the `responses.stream()`, `messages.stream()` and
-  `parse()` helpers (use `track()` there).
+  and the Responses API, including their `parse()` and `stream()` helpers), `groq` (chat
+  completions) and `anthropic` (`messages.create`, `messages.parse()` and `messages.stream()`);
+  libraries that are not installed are skipped. A reply that asks your app to run a tool is a
+  step, not an answer, and is not sent.
+- Not covered: `with_raw_response` and `with_streaming_response` (the body is yours to read).
+  When `auto()` sees one of these, or a reply it does not recognise, it records nothing and logs
+  one line, once per call type, to the `shiftlens` logger: "... is not tracked; call
+  shiftlens.track(question, answer) after it". It is a log line, never an exception. To hide it:
+  `logging.getLogger("shiftlens").setLevel(logging.ERROR)`.
 - Each answer carries a `request_id`, so a retry cannot store it twice.
 - Short script? Call `shiftlens.flush()` before it exits.
 

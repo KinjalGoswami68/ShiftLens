@@ -8,6 +8,7 @@ class or a changed reply shape fails the run instead of being skipped."""
 import asyncio
 import importlib
 import json
+import logging
 import os
 import sys
 import tempfile
@@ -108,7 +109,7 @@ class LibCase(unittest.TestCase):
                 continue
             for obj in vars(mod).values():
                 if isinstance(obj, type):
-                    for attr in ("create", "stream"):
+                    for attr in ("create", "parse", "stream"):
                         fn = obj.__dict__.get(attr)
                         if getattr(fn, "__shiftlens__", False):
                             setattr(obj, attr, fn.__wrapped__)
@@ -124,6 +125,27 @@ class LibCase(unittest.TestCase):
         n = len(self.sent)
         time.sleep(seconds)
         return len(self.sent) == n
+
+    def notices(self, run):
+        """Run `run` with the SDK's logger captured; return the ShiftLens notices it logged."""
+        logger = logging.getLogger("shiftlens")
+        with self.assertLogs(logger, "WARNING") as cm:
+            run()
+            logger.warning("end")                        # assertLogs needs at least one line
+        return [r for r in cm.output if "ShiftLens:" in r]
+
+    def check_raw_responses(self, call, read):
+        """with_raw_response / with_streaming_response: the app gets the library's raw object,
+        nothing is recorded (0.3.0 recorded an empty answer as "ok"), and one line says so."""
+        def go():
+            for _ in range(2):
+                read(call())
+        logged = self.notices(go)
+        self.assertTrue(self.quiet())
+        self.assertEqual(self.sent, [])
+        self.assertEqual(len(logged), 1, logged)          # once per call type, not once per call
+        self.assertIn("not tracked", logged[0])
+        self.assertIn("shiftlens.track(question, answer)", logged[0])
 
     def check_payload(self, p, answer=ANSWER, model="test-model"):
         self.assertEqual(p["prompt"], QUESTION)
@@ -209,8 +231,73 @@ class ChatCompletionsMixin:
         self.assertEqual(result.choices[0].message.content, ANSWER)
 
 
+    def test_raw_response_is_not_recorded_and_the_developer_is_told_once(self):
+        self.fake.replies += [(200, chat_completion(ANSWER), "json")] * 2
+        c = self.client()
+        raw = lambda: c.chat.completions.with_raw_response.create(
+            model="test-model", messages=[{"role": "user", "content": QUESTION}])
+        self.check_raw_responses(raw, lambda r: self.assertEqual(r.parse().choices[0].message.content, ANSWER))
+
+    def test_streaming_response_is_not_recorded_and_the_developer_is_told_once(self):
+        self.fake.replies += [(200, chat_completion(ANSWER), "json")] * 2
+        c = self.client()
+
+        def call():
+            with c.chat.completions.with_streaming_response.create(
+                    model="test-model", messages=[{"role": "user", "content": QUESTION}]) as r:
+                return r.read()
+        self.check_raw_responses(call, lambda body: self.assertIn(ANSWER.encode(), body))
+
+
+def answer_model():
+    """A pydantic model for the parse() helpers (pydantic comes with every one of these libraries)."""
+    import pydantic
+
+    class Refund(pydantic.BaseModel):
+        days: int
+    return Refund
+
+
+JSON_ANSWER = '{"days": 5}'
+
+
 class OpenAIChat(ChatCompletionsMixin, LibCase):
     LIB, CLIENT, ASYNC_CLIENT, ERROR = "openai", "OpenAI", "AsyncOpenAI", "InternalServerError"
+
+
+    def test_parse_helper_records_the_answer(self):
+        self.fake.replies.append((200, chat_completion(JSON_ANSWER), "json"))
+        result = self.client().chat.completions.parse(
+            model="test-model", messages=[{"role": "user", "content": QUESTION}], response_format=answer_model())
+        self.assertEqual(result.choices[0].message.parsed.days, 5)        # the app's parsed object is intact
+        sent = self.wait(1)
+        self.check_payload(sent[0], answer=JSON_ANSWER)
+        self.assertTrue(self.quiet())
+        self.assertEqual(len(sent), 1)
+        self.assertIn("openai.Completions.parse", self.patched)
+        self.assertIn("openai.AsyncCompletions.parse", self.patched)
+
+    def test_async_parse_helper(self):
+        self.fake.replies.append((200, chat_completion(JSON_ANSWER), "json"))
+        result = asyncio.run(self.client(asynchronous=True).chat.completions.parse(
+            model="test-model", messages=[{"role": "user", "content": QUESTION}], response_format=answer_model()))
+        self.assertEqual(result.choices[0].message.parsed.days, 5)
+        self.check_payload(self.wait(1)[0], answer=JSON_ANSWER)
+
+    def test_stream_helper_records_once(self):
+        """chat.completions.stream() calls create(stream=True) inside: one record, not two."""
+        chunks = [chat_chunk({"role": "assistant", "content": "Refunds take "}), chat_chunk({"content": "5 working days."}),
+                  chat_chunk({}, finish="stop")]
+        self.fake.replies.append((200, sse(chunks), "sse"))
+        with self.client().chat.completions.stream(model="test-model",
+                                                   messages=[{"role": "user", "content": QUESTION}]) as stream:
+            for _ in stream:
+                pass
+            self.assertEqual(stream.get_final_completion().choices[0].message.content, ANSWER)
+        sent = self.wait(1)
+        self.assertTrue(self.quiet())
+        self.assertEqual(len(sent), 1)
+        self.check_payload(sent[0])
 
 
 class GroqChat(ChatCompletionsMixin, LibCase):
@@ -342,6 +429,59 @@ class OpenAIResponses(LibCase):
             self.assertEqual(self.ask(self.client()).output_text, ANSWER)
 
 
+    def test_parse_helper_records_the_answer(self):
+        self.fake.replies.append((200, response_obj([message_item(JSON_ANSWER)]), "json"))
+        result = self.client().responses.parse(model="test-model", input=QUESTION, text_format=answer_model())
+        self.assertEqual(result.output_parsed.days, 5)
+        sent = self.wait(1)
+        self.check_payload(sent[0], answer=JSON_ANSWER)
+        self.assertTrue(self.quiet())
+        self.assertEqual(len(sent), 1)
+        self.assertIn("openai.Responses.parse", self.patched)
+        self.assertIn("openai.AsyncResponses.parse", self.patched)
+
+    def test_async_parse_helper(self):
+        self.fake.replies.append((200, response_obj([message_item(JSON_ANSWER)]), "json"))
+        result = asyncio.run(self.client(asynchronous=True).responses.parse(
+            model="test-model", input=QUESTION, text_format=answer_model()))
+        self.assertEqual(result.output_parsed.days, 5)
+        self.check_payload(self.wait(1)[0], answer=JSON_ANSWER)
+
+    def test_stream_helper_records_once(self):
+        """responses.stream() calls create(stream=True) inside: one record, not two."""
+        item = {**message_item(""), "status": "in_progress", "content": []}
+        part = {"type": "output_text", "text": "", "annotations": []}
+        parts = ["Refunds take ", "5 working days."]
+        ev = [{"type": "response.created", "response": response_obj([], status="in_progress")},
+              {"type": "response.output_item.added", "output_index": 0, "item": item},
+              {"type": "response.content_part.added", "item_id": "msg_1", "output_index": 0, "content_index": 0, "part": part}]
+        ev += [{"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "content_index": 0,
+                "delta": t, "logprobs": []} for t in parts]
+        ev += [{"type": "response.output_text.done", "item_id": "msg_1", "output_index": 0, "content_index": 0,
+                "text": ANSWER, "logprobs": []},
+               {"type": "response.content_part.done", "item_id": "msg_1", "output_index": 0, "content_index": 0,
+                "part": {**part, "text": ANSWER}},
+               {"type": "response.output_item.done", "output_index": 0, "item": message_item(ANSWER)},
+               {"type": "response.completed", "response": response_obj([message_item(ANSWER)])}]
+        for i, e in enumerate(ev):
+            e["sequence_number"] = i
+        self.fake.replies.append((200, sse(ev), "sse"))
+        with self.client().responses.stream(model="test-model", input=QUESTION) as stream:
+            for _ in stream:
+                pass
+            self.assertEqual(stream.get_final_response().output_text, ANSWER)
+        sent = self.wait(1)
+        self.assertTrue(self.quiet())
+        self.assertEqual(len(sent), 1)
+        self.check_payload(sent[0])
+
+    def test_raw_response_is_not_recorded_and_the_developer_is_told_once(self):
+        self.fake.replies += [(200, response_obj([message_item(ANSWER)]), "json")] * 2
+        c = self.client()
+        self.check_raw_responses(lambda: c.responses.with_raw_response.create(model="test-model", input=QUESTION),
+                                 lambda r: self.assertEqual(r.parse().output_text, ANSWER))
+
+
 def anthropic_message(content, stop="end_turn", model="served-model"):
     return {"id": "msg_1", "type": "message", "role": "assistant", "model": model, "content": content,
             "stop_reason": stop, "stop_sequence": None, "usage": {"input_tokens": 9, "output_tokens": 7}}
@@ -469,6 +609,90 @@ class AnthropicMessages(LibCase):
         self.fake.replies.append((200, anthropic_message(TEXT), "json"))
         with mock.patch.object(self.sl, "track", side_effect=RuntimeError("shiftlens is broken")):
             self.assertEqual(self.ask(self.client()).content[0].text, ANSWER)
+
+
+    def test_parse_helper_records_the_answer(self):
+        self.fake.replies.append((200, anthropic_message([{"type": "text", "text": JSON_ANSWER}]), "json"))
+        result = self.client().messages.parse(model="test-model", max_tokens=200, output_format=answer_model(),
+                                              messages=[{"role": "user", "content": QUESTION}])
+        self.assertEqual(result.parsed_output.days, 5)
+        sent = self.wait(1)
+        self.check_payload(sent[0], answer=JSON_ANSWER)
+        self.assertTrue(self.quiet())
+        self.assertEqual(len(sent), 1)
+        self.assertIn("anthropic.Messages.parse", self.patched)
+        self.assertIn("anthropic.AsyncMessages.parse", self.patched)
+
+    def test_async_parse_helper(self):
+        self.fake.replies.append((200, anthropic_message([{"type": "text", "text": JSON_ANSWER}]), "json"))
+        result = asyncio.run(self.client(asynchronous=True).messages.parse(
+            model="test-model", max_tokens=200, output_format=answer_model(),
+            messages=[{"role": "user", "content": QUESTION}]))
+        self.assertEqual(result.parsed_output.days, 5)
+        self.check_payload(self.wait(1)[0], answer=JSON_ANSWER)
+
+    def stream(self, c, **kw):
+        return c.messages.stream(model="test-model", max_tokens=200, system="Be brief.",
+                                 messages=[{"role": "user", "content": QUESTION}], **kw)
+
+    def test_stream_helper_passes_the_text_and_records_the_answer_once(self):
+        self.fake.replies.append((200, named_sse(anthropic_events(["Refunds take ", "5 working ", "days."])), "sse"))
+        with self.stream(self.client()) as stream:
+            text = "".join(stream.text_stream)
+            final = stream.get_final_message()
+        self.assertEqual(text, ANSWER)
+        self.assertEqual(type(final).__name__, "ParsedMessage")
+        sent = self.wait(1)
+        self.assertTrue(self.quiet())
+        self.assertEqual(len(sent), 1)
+        self.check_payload(sent[0])
+        self.assertIn("anthropic.Messages.stream", self.patched)
+        self.assertIn("anthropic.AsyncMessages.stream", self.patched)
+
+    def test_stream_helper_with_only_get_final_message(self):
+        self.fake.replies.append((200, named_sse(anthropic_events(["Refunds take 5 working days."])), "sse"))
+        with self.stream(self.client()) as stream:
+            self.assertEqual(stream.get_final_message().content[0].text, ANSWER)
+        self.check_payload(self.wait(1)[0])
+
+    def test_stream_helper_tool_step_is_not_sent(self):
+        self.fake.replies.append((200, named_sse(anthropic_events([], stop="tool_use", tool=True)), "sse"))
+        with self.stream(self.client()) as stream:
+            self.assertEqual(stream.get_final_message().stop_reason, "tool_use")
+        self.assertTrue(self.quiet())
+
+    def test_async_stream_helper(self):
+        self.fake.replies.append((200, named_sse(anthropic_events(["Refunds take ", "5 working days."])), "sse"))
+
+        async def go():
+            async with self.stream(self.client(asynchronous=True)) as stream:
+                return "".join([t async for t in stream.text_stream])
+        self.assertEqual(asyncio.run(go()), ANSWER)
+        self.check_payload(self.wait(1)[0])
+
+    def test_stream_helper_provider_error_reaches_the_app_and_is_recorded(self):
+        self.fake.replies.append((500, {"type": "error", "error": {"type": "api_error", "message": "boom"}}, "json"))
+        with self.assertRaises(self.lib.InternalServerError):
+            with self.stream(self.client()) as stream:
+                stream.get_final_message()
+        p = self.wait(1)[0]
+        self.assertEqual((p["status"], p["response"], p["prompt"]), ("error", "", QUESTION))
+
+    def test_stream_helper_app_error_inside_the_block_is_not_recorded(self):
+        """The app's own exception inside the `with` block: re-raised unchanged, nothing recorded."""
+        self.fake.replies.append((200, named_sse(anthropic_events(["Refunds take 5 working days."])), "sse"))
+        with self.assertRaises(KeyError):
+            with self.stream(self.client()) as stream:
+                next(iter(stream.text_stream))
+                raise KeyError("the app's own bug")
+        self.assertTrue(self.quiet())
+
+    def test_raw_response_is_not_recorded_and_the_developer_is_told_once(self):
+        self.fake.replies += [(200, anthropic_message(TEXT), "json")] * 2
+        c = self.client()
+        raw = lambda: c.messages.with_raw_response.create(model="test-model", max_tokens=200,
+                                                          messages=[{"role": "user", "content": QUESTION}])
+        self.check_raw_responses(raw, lambda r: self.assertEqual(r.parse().content[0].text, ANSWER))
 
 
 class Versions(unittest.TestCase):
