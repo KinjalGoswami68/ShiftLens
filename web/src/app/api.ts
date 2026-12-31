@@ -86,6 +86,8 @@ export interface SeriesPoint {
   model_version: string | null;
   error?: boolean;     // a failed call (status error/timeout): no answer, no distance
   empty?: boolean;     // an empty answer: no distance
+  release?: string | null;   // deployed commit or deploy id: context only, no check runs on it
+  repo_url?: string | null;
 }
 
 export interface VersionSpan { field: string; value: string; first_seen: string; last_seen: string; answers: number }

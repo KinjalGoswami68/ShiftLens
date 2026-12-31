@@ -25,6 +25,7 @@ The store must provide (bot_id is the server's company_id):
   window_counts(bot_id)                                 -> dict (see incidents.severity_for)
 """
 import hashlib
+import re
 from datetime import datetime, timezone
 
 import numpy as np
@@ -210,10 +211,24 @@ def incident_step(store, bot_id, alarms, signal, quality_only=False, now=None, l
     return msgs, inc
 
 
+_REPO_URL = re.compile(r"https://[A-Za-z0-9.-]+(?::\d+)?(?:/[A-Za-z0-9._~-]+){1,6}")
+
+
+def clean_repo_url(url):
+    """An https repository address without user, password, query or fragment, or None.
+    "https://github.com/acme/bot.git/" -> "https://github.com/acme/bot"."""
+    url = url.strip().rstrip("/") if isinstance(url, str) else ""
+    if url.endswith(".git"):
+        url = url[:-4]
+    return url if len(url) <= 300 and _REPO_URL.fullmatch(url) else None
+
+
 def make_meta(bot_id, request_id=None, prompt_version=None, model_version=None, status=None,
-              latency_ms=None, session_id=None):
+              latency_ms=None, session_id=None, release=None, repo_url=None):
     """Optional metadata of one answer, cleaned (moved from main._meta in phase 28). session_id is
-    never stored: only SHA-256 of bot id + session id, so it cannot be matched across bots."""
+    never stored: only SHA-256 of bot id + session id, so it cannot be matched across bots.
+    release (phase 44): the deployed commit or deploy id, shown as context only; no check runs on
+    it (VERSION_FIELDS does not include it)."""
     clean = lambda v: (v.strip() or None) if isinstance(v, str) else v
     session = clean(session_id)
     status  = clean(status)
@@ -221,6 +236,8 @@ def make_meta(bot_id, request_id=None, prompt_version=None, model_version=None, 
         "request_id"    : clean(request_id),
         "prompt_version": clean(prompt_version),
         "model_version" : clean(model_version),
+        "release"       : (str(clean(release))[:128] or None) if clean(release) else None,
+        "repo_url"      : clean_repo_url(repo_url),
         "status"        : status.lower() if status else None,
         "latency_ms"    : latency_ms,
         "session_hash"  : hashlib.sha256(f"{bot_id}:{session}".encode()).hexdigest() if session else None,

@@ -50,7 +50,18 @@ def payload_for_slot(rows, slot):
     r = rows[_order(len(rows))[slot % len(rows)]]
     return {"prompt": r["prompt"], "response": r["response"], "request_id": f"volt-demo-{slot}",
             "prompt_version": "v1", "model_version": MODEL_LABEL, "status": "ok",
-            "latency_ms": 500 + (slot * 37) % 700}
+            "latency_ms": 500 + (slot * 37) % 700, **release()}
+
+
+def release():
+    """Render's own commit as the demo bot's release (Render sets both variables at runtime);
+    the repository is this public one, so the demo links to the commit."""
+    out = {}
+    if os.environ.get("RENDER_GIT_COMMIT"):
+        out["release"] = os.environ["RENDER_GIT_COMMIT"][:128]
+        if os.environ.get("RENDER_GIT_REPO_SLUG"):
+            out["repo_url"] = "https://github.com/" + os.environ["RENDER_GIT_REPO_SLUG"]
+    return out
 
 
 def _post(port, key, body):

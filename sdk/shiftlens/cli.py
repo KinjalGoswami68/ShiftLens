@@ -491,6 +491,34 @@ def cmd_incidents(args):
     L.store.close()
 
 
+def short_release(v):
+    """A commit id shortened to 7 characters; any other label as it is."""
+    return v[:7] if re.fullmatch(r"[0-9a-f]{8,40}", v or "") else v
+
+
+def store_time(t):
+    from .engine.sqlite_store import iso
+    return iso(t) if isinstance(t, datetime) else t
+
+
+def release_line(conn, bot_id, inc):
+    """The release (deployed commit or deploy id) answers carried when the incident opened, and any
+    later ones during it. Context only: no check runs on it."""
+    end = inc["closed_at"] or inc["last_signal_at"] or inc["opened_at"]
+    before = conn.execute("SELECT release_label FROM outputs WHERE bot_id = ? AND ts <= ? AND release_label IS NOT NULL "
+                          "ORDER BY ts DESC LIMIT 1", (bot_id, store_time(inc["opened_at"]))).fetchone()
+    during = [r[0] for r in conn.execute(
+        "SELECT release_label FROM outputs WHERE bot_id = ? AND ts > ? AND ts <= ? AND release_label IS NOT NULL "
+        "GROUP BY release_label ORDER BY min(ts)", (bot_id, store_time(inc["opened_at"]), store_time(end)))]
+    later = [r for r in during if not before or r != before[0]]
+    if not before and not later:
+        return None
+    text = f"Release when it opened: {short_release(before[0])}" if before else "Release when it opened: not known"
+    if later:
+        text += f"; then {', '.join(short_release(r) for r in later)}"
+    return text + " (shown as context; no check runs on it)"
+
+
 def cmd_incident(args):
     name = pick(args.bot)
     L = open_bot(name)
@@ -507,6 +535,9 @@ def cmd_incident(args):
         + (f"    Resolved: {when(inc['closed_at'])}" if inc["closed_at"] else ""))
     if inc["reopen_count"]:
         out(f"It was resolved and opened again {n_of(inc['reopen_count'], 'time')}.")
+    rel = release_line(L.store.conn, L.bot_id, inc)
+    if rel:
+        out(rel)
     out()
     out("What ShiftLens saw:")
     for r in inc["reasons"]:

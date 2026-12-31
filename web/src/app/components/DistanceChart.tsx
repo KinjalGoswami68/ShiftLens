@@ -29,16 +29,20 @@ interface Props {
   windowEnd?: string | null;     // incident closed (null = still open: shade to the end)
 }
 
-/** Version changes inside the series: the first answer on a prompt_version or model_version not
- *  seen earlier in it (traffic that interleaves old and new versions does not mark every switch). */
+/** A commit id shortened to 7 characters; any other release label as it is. */
+export const shortRelease = (v: string) => (/^[0-9a-f]{8,40}$/.test(v) ? v.slice(0, 7) : v);
+
+/** Version changes inside the series: the first answer on a prompt_version, model_version or
+ *  release not seen earlier in it (traffic that interleaves old and new versions does not mark
+ *  every switch). The release is context only: no check runs on it. */
 export function versionMarks(points: SeriesPoint[]): VersionMark[] {
   const out: VersionMark[] = [];
-  const seen = { prompt_version: new Set<string>(), model_version: new Set<string>() };
+  const seen = { prompt_version: new Set<string>(), model_version: new Set<string>(), release: new Set<string>() };
   points.forEach((p, i) => {
-    for (const [f, short] of [["prompt_version", "prompt"], ["model_version", "model"]] as const) {
+    for (const [f, short] of [["prompt_version", "prompt"], ["model_version", "model"], ["release", "release"]] as const) {
       const v = p[f];
       if (!v || seen[f].has(v)) continue;
-      if (i > 0 && seen[f].size) out.push({ t: Date.parse(p.t) / 1000, label: `${short} ${v}` });
+      if (i > 0 && seen[f].size) out.push({ t: Date.parse(p.t) / 1000, label: `${short} ${f === "release" ? shortRelease(v) : v}` });
       seen[f].add(v);
     }
   });

@@ -194,7 +194,8 @@ class Local:
             p = json.loads(raw)
             prompt, response = str(p.get("prompt") or "").strip(), str(p.get("response") or "").strip()
             meta = pipeline.make_meta(self.bot_id, p.get("request_id"), p.get("prompt_version"), p.get("model_version"),
-                                      p.get("status"), p.get("latency_ms"), p.get("session_id"))
+                                      p.get("status"), p.get("latency_ms"), p.get("session_id"),
+                                      p.get("release"), p.get("repo_url"))
             vectors = (None, None)
             if prompt:
                 try:

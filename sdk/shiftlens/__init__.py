@@ -11,6 +11,13 @@ you forget to change it), a prompt change is only found by the slower drift dete
 incident's cause says "unknown" instead of "prompt change". The model name is sent as
 model_version by itself. SHIFTLENS_PROMPT_VERSION sets it from the environment instead.
 
+Release: each answer also carries the deployed commit (or deploy id) when the host sets one
+(Render, Vercel, Railway, Heroku, Northflank, Koyeb, Coolify, Dokku, GitHub Actions, GitLab CI,
+Fly, Cloud Run, Azure Container Apps). It is shown next to incidents as context; no check runs on
+it. SHIFTLENS_RELEASE sets it yourself; SHIFTLENS_RELEASE=off sends none. No git command is run.
+The repository address (for a link to the commit) is sent only when you set SHIFTLENS_REPO_URL;
+local mode also reads it from the host, since it stays on your computer.
+
 No key needed: the first run registers a bot, saves its key in ~/.shiftlens/config.json and
 prints the dashboard link (never the key). Or set SHIFTLENS_API_KEY (do that in containers
 without a persistent home folder, or every restart registers a new bot).
@@ -34,7 +41,12 @@ _cfg = {"api_key": os.environ.get("SHIFTLENS_API_KEY") or os.environ.get("SENTIN
         "timeout": 60, "retry_after": 10,   # covers a ~60-90 s cold start of a sleeping free server
         "prompt_version": None,             # set by auto(prompt_version=...) or SHIFTLENS_PROMPT_VERSION
         "mode": (os.environ.get("SHIFTLENS_MODE") or "hosted").strip().lower()}   # "hosted" or "local"
-VERSION_MAX = 128                           # the server's limit for prompt_version
+VERSION_MAX = 128                           # the server's limit for prompt_version and release
+# Commit (or deploy id) variables that hosts set at runtime, first match wins.
+RELEASE_VARS = ("RENDER_GIT_COMMIT", "VERCEL_GIT_COMMIT_SHA", "RAILWAY_GIT_COMMIT_SHA", "HEROKU_BUILD_COMMIT",
+                "HEROKU_SLUG_COMMIT", "NF_DEPLOYMENT_SHA", "KOYEB_GIT_SHA", "SOURCE_COMMIT", "GIT_REV",
+                "GITHUB_SHA", "CI_COMMIT_SHA",
+                "FLY_IMAGE_REF", "K_REVISION", "CONTAINER_APP_REVISION")   # deploy ids: no commit at runtime
 _q = queue.Queue(maxsize=MAX_QUEUE)
 _ready = threading.Event()                   # set once a key is known
 _lock = threading.Lock()
@@ -249,9 +261,39 @@ def _prompt_version():
     return _cfg["prompt_version"] or _clean_version(os.environ.get("SHIFTLENS_PROMPT_VERSION"))
 
 
+def _release():
+    """SHIFTLENS_RELEASE ("off" = none), else the first host variable in RELEASE_VARS, else None."""
+    own = (os.environ.get("SHIFTLENS_RELEASE") or "").strip()
+    if own.lower() == "off":
+        return None
+    for v in (own, *(os.environ.get(name) for name in RELEASE_VARS)):
+        v = (v or "").strip()
+        if v:
+            return v[:VERSION_MAX]
+    return None
+
+
+def _repo_url(local):
+    """SHIFTLENS_REPO_URL; in local mode (nothing reaches us) also the host's repository variables."""
+    own = (os.environ.get("SHIFTLENS_REPO_URL") or "").strip()
+    if own or not local:
+        return own or None
+    env = os.environ.get
+    if env("VERCEL_GIT_REPO_OWNER") and env("VERCEL_GIT_REPO_SLUG"):
+        host = {"github": "github.com", "gitlab": "gitlab.com", "bitbucket": "bitbucket.org"}.get(env("VERCEL_GIT_PROVIDER", ""))
+        return f"https://{host}/{env('VERCEL_GIT_REPO_OWNER')}/{env('VERCEL_GIT_REPO_SLUG')}" if host else None
+    if env("RAILWAY_GIT_REPO_OWNER") and env("RAILWAY_GIT_REPO_NAME"):
+        return f"https://github.com/{env('RAILWAY_GIT_REPO_OWNER')}/{env('RAILWAY_GIT_REPO_NAME')}"
+    if env("GITHUB_REPOSITORY") and env("GITHUB_SHA"):
+        return f"{env('GITHUB_SERVER_URL') or 'https://github.com'}/{env('GITHUB_REPOSITORY')}"
+    if env("CI_PROJECT_URL") and env("CI_COMMIT_SHA"):
+        return env("CI_PROJECT_URL")
+    return None
+
+
 def track(prompt, response, context=None, **meta):
     """Queue one exchange; returns at once and never raises. meta: request_id, prompt_version,
-    model_version, status, latency_ms, session_id, quality_score. context: documents the answer
+    model_version, status, latency_ms, session_id, quality_score, release. context: documents the answer
     should be grounded in (used for a spot-check, never stored). Without prompt_version here,
     the one from auto(prompt_version=...) or SHIFTLENS_PROMPT_VERSION is sent."""
     try:
@@ -259,6 +301,10 @@ def track(prompt, response, context=None, **meta):
             init()
         if meta.get("prompt_version") is None:
             meta["prompt_version"] = _prompt_version()
+        if meta.get("release") is None:
+            meta["release"] = _release()
+        if meta.get("repo_url") is None and meta.get("release"):
+            meta["repo_url"] = _repo_url(_cfg["mode"] == "local")
         payload = {"prompt": "" if prompt is None else str(prompt), "response": "" if response is None else str(response),
                    "request_id": str(uuid.uuid4()), **{k: v for k, v in meta.items() if v is not None}}
         if context:
