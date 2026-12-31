@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [hhem, minicheck-roberta, minicheck-deberta, minicheck-flant5, nli-xsmall]
+        model: [minicheck-deberta, nli-xsmall]   # debug run: the two that failed to export
     steps:
       - uses: actions/checkout@v7
 
