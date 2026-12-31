@@ -699,4 +699,12 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        import traceback
+        lines = traceback.format_exc().strip().splitlines()
+        # logs need a sign-in; an annotation can be read through the public API
+        text = "\n".join(lines[-25:]).replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+        print(f"::error title=study {' '.join(sys.argv[1:3])}::{text}", flush=True)
+        raise
