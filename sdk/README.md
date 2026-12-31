@@ -8,7 +8,7 @@ pip install shiftlens
 
 ```python
 import shiftlens
-shiftlens.auto(prompt_version="v1")   # every OpenAI / Groq chat completion is tracked from here on
+shiftlens.auto(prompt_version="v1")   # every OpenAI / Groq / Anthropic call is tracked from here on
 ```
 
 **`prompt_version`** names your current prompt. Change it (`"v2"`) in the same commit that
@@ -55,8 +55,11 @@ shiftlens.track(question, answer, model_version="gpt-oss-20b", prompt_version="v
   answers; beyond that they are dropped and counted, see `shiftlens.stats()`), errors are never
   raised, and a wrapped client returns exactly what it returned before. A failed provider call
   is recorded with `status="error"` and the exception is re-raised unchanged.
-- `auto()` covers sync, async and streaming calls of `openai` and `groq`; libraries that are
-  not installed are skipped.
+- `auto()` covers sync, async and streaming (`stream=True`) calls of `openai` (chat completions
+  and the Responses API), `groq` (chat completions) and `anthropic` (`messages.create`); libraries
+  that are not installed are skipped. A reply that asks your app to run a tool is a step, not an
+  answer, and is not sent. Not covered yet: the `responses.stream()`, `messages.stream()` and
+  `parse()` helpers (use `track()` there).
 - Each answer carries a `request_id`, so a retry cannot store it twice.
 - Short script? Call `shiftlens.flush()` before it exits.
 

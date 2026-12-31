@@ -1,8 +1,8 @@
 """ShiftLens client: send each chatbot exchange to ShiftLens without slowing the bot.
 
     import shiftlens
-    shiftlens.auto(prompt_version="v1")   # track every OpenAI / Groq chat completion and OpenAI
-                                          # Responses API call from here on
+    shiftlens.auto(prompt_version="v1")   # track every OpenAI / Groq chat completion, OpenAI
+                                          # Responses API and Anthropic Messages call from here on
     # or, by hand:
     shiftlens.track(prompt, response, model_version="gpt-oss-20b", context=rag_text)
 
@@ -530,6 +530,58 @@ class _ResponsesAdapter:
         return None if state["tools"] else "".join(state["parts"])
 
 
+class _AnthropicAdapter:
+    """Anthropic Messages API (client.messages.create), C2. A reply that stops for a tool the app
+    runs (stop_reason "tool_use") or that the app must continue ("pause_turn") is a step. Tools
+    Anthropic runs itself (web search, code execution) come back with the answer."""
+    STEP_STOPS = ("tool_use", "pause_turn")
+
+    @staticmethod
+    def _text_of(content):
+        if isinstance(content, str):
+            return content
+        return "".join(str(_get(b, "text") or "") for b in content or [] if _get(b, "type") == "text")
+
+    @staticmethod
+    def prompt(kwargs):
+        """The last user message with text (a message holding only tool results is not the question)."""
+        for m in reversed(list(kwargs.get("messages") or [])):
+            if _get(m, "role") == "user":
+                text = _AnthropicAdapter._text_of(_get(m, "content"))
+                if text:
+                    return text
+        return ""
+
+    @staticmethod
+    def answer(result):
+        try:
+            return _AnthropicAdapter._text_of(result.content)
+        except Exception:
+            return ""
+
+    @staticmethod
+    def is_step(result):
+        try:
+            return (_get(result, "stop_reason") in _AnthropicAdapter.STEP_STOPS
+                    or any(_get(b, "type") == "tool_use" for b in _get(result, "content") or []))
+        except Exception:
+            return False
+
+    @staticmethod
+    def take(state, event):
+        kind = _get(event, "type")
+        if kind == "content_block_delta" and _get(_get(event, "delta"), "type") == "text_delta":
+            state["parts"].append(_get(_get(event, "delta"), "text") or "")
+        elif kind == "content_block_start" and _get(_get(event, "content_block"), "type") == "tool_use":
+            state["tools"] = True
+        elif kind == "message_delta" and _get(_get(event, "delta"), "stop_reason") in _AnthropicAdapter.STEP_STOPS:
+            state["tools"] = True
+
+    @staticmethod
+    def final(state):
+        return None if state["tools"] else "".join(state["parts"])
+
+
 def _record(kwargs, answer, t0, model=None, status="ok", adapter=_ChatAdapter):
     try:
         track(adapter.prompt(kwargs), answer, model_version=kwargs.get("model") or model,
@@ -650,12 +702,14 @@ _TARGETS = [
     ("openai", "openai.resources.chat.completions", "Completions", "AsyncCompletions", _ChatAdapter),
     ("groq", "groq.resources.chat.completions", "Completions", "AsyncCompletions", _ChatAdapter),
     ("openai", "openai.resources.responses", "Responses", "AsyncResponses", _ResponsesAdapter),
+    ("anthropic", "anthropic.resources.messages", "Messages", "AsyncMessages", _AnthropicAdapter),
 ]
 
 
 def auto(prompt_version=None, mode=None, **init_kwargs):
-    """Track every chat completion of the OpenAI and Groq Python clients and every OpenAI
-    Responses API call (sync, async, streaming). Libraries that are not installed are skipped.
+    """Track every chat completion of the OpenAI and Groq Python clients, every OpenAI Responses
+    API call and every Anthropic messages.create call (sync, async, streaming with stream=True).
+    Libraries that are not installed are skipped.
     Returns what was patched.
     prompt_version: name of your current prompt ("v1"); change it when you change the prompt.
     Calling auto() again with a new value switches to it."""

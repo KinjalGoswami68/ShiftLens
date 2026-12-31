@@ -342,6 +342,135 @@ class OpenAIResponses(LibCase):
             self.assertEqual(self.ask(self.client()).output_text, ANSWER)
 
 
+def anthropic_message(content, stop="end_turn", model="served-model"):
+    return {"id": "msg_1", "type": "message", "role": "assistant", "model": model, "content": content,
+            "stop_reason": stop, "stop_sequence": None, "usage": {"input_tokens": 9, "output_tokens": 7}}
+
+
+TEXT = [{"type": "text", "text": ANSWER}]
+TOOL_USE = {"type": "tool_use", "id": "toolu_1", "name": "lookup_order", "input": {"id": "A1"}}
+
+
+def named_sse(events):
+    """Anthropic's stream: every event has an `event:` line with its type."""
+    return "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
+
+
+def anthropic_events(parts, stop="end_turn", tool=False):
+    ev = [{"type": "message_start", "message": anthropic_message([], stop=None)}]
+    if tool:
+        ev += [{"type": "content_block_start", "index": 0, "content_block": {**TOOL_USE, "input": {}}},
+               {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{}"}},
+               {"type": "content_block_stop", "index": 0}]
+    else:
+        ev.append({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})
+        ev += [{"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": t}} for t in parts]
+        ev.append({"type": "content_block_stop", "index": 0})
+    ev += [{"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None}, "usage": {"output_tokens": 7}},
+           {"type": "message_stop"}]
+    return ev
+
+
+class AnthropicMessages(LibCase):
+    """C2: client.messages.create behaves like chat completions for ShiftLens."""
+    LIB = "anthropic"
+
+    def client(self, asynchronous=False):
+        cls = self.lib.AsyncAnthropic if asynchronous else self.lib.Anthropic
+        http = (self.hx.AsyncClient if asynchronous else self.hx.Client)(transport=self.hx.MockTransport(self.fake))
+        return cls(api_key="test-key", base_url="http://fake.test", http_client=http, max_retries=0)
+
+    def ask(self, c, messages=None, **kw):
+        return c.messages.create(model="test-model", max_tokens=200, system="Be brief.",
+                                 messages=messages or [{"role": "user", "content": QUESTION}], **kw)
+
+    def test_the_class_we_patch_is_still_there(self):
+        self.assertIn("anthropic.Messages", self.patched)
+        self.assertIn("anthropic.AsyncMessages", self.patched)
+
+    def test_answer_model_prompt_version_and_release(self):
+        self.fake.replies.append((200, anthropic_message(TEXT), "json"))
+        result = self.ask(self.client())
+        self.assertEqual(type(result).__name__, "Message")
+        self.assertEqual(result.content[0].text, ANSWER)
+        self.check_payload(self.wait(1)[0])
+        self.assertTrue(str(self.fake.requests[0].url).endswith("/v1/messages"))
+
+    def test_question_from_content_blocks(self):
+        self.fake.replies.append((200, anthropic_message(TEXT), "json"))
+        self.ask(self.client(), messages=[{"role": "user", "content": [{"type": "text", "text": QUESTION}]}])
+        self.check_payload(self.wait(1)[0])
+
+    def test_tool_step_is_not_sent_and_the_answer_after_it_is(self):
+        self.fake.replies += [(200, anthropic_message([TOOL_USE], stop="tool_use"), "json"),
+                              (200, anthropic_message(TEXT), "json")]
+        c = self.client()
+        tools = [{"name": "lookup_order", "description": "Find an order", "input_schema": {"type": "object"}}]
+        first = self.ask(c, tools=tools)
+        self.assertEqual(first.stop_reason, "tool_use")
+        self.assertTrue(self.quiet())
+        self.ask(c, tools=tools, messages=[
+            {"role": "user", "content": QUESTION}, {"role": "assistant", "content": [TOOL_USE]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "5 days"}]}])
+        sent = self.wait(1)
+        self.assertEqual(len(sent), 1)
+        self.check_payload(sent[0])                       # the question, not the tool result
+
+    def test_pause_turn_is_not_an_answer_yet(self):
+        self.fake.replies.append((200, anthropic_message([{"type": "server_tool_use", "id": "srv_1", "name": "web_search",
+                                                           "input": {"query": "refunds"}}], stop="pause_turn"), "json"))
+        self.ask(self.client())
+        self.assertTrue(self.quiet())
+
+    def test_provider_run_tools_still_count_as_an_answer(self):
+        self.fake.replies.append((200, anthropic_message([
+            {"type": "server_tool_use", "id": "srv_1", "name": "web_search", "input": {"query": "refunds"}},
+            {"type": "web_search_tool_result", "tool_use_id": "srv_1", "content": []}, *TEXT]), "json"))
+        self.ask(self.client())
+        self.check_payload(self.wait(1)[0])
+
+    def test_stream_passes_every_event_and_records_the_answer(self):
+        self.fake.replies.append((200, named_sse(anthropic_events(["Refunds take ", "5 working ", "days."])), "sse"))
+        events = list(self.ask(self.client(), stream=True))
+        self.assertEqual(events[0].type, "message_start")
+        self.assertEqual("".join(e.delta.text for e in events if e.type == "content_block_delta"), ANSWER)
+        self.check_payload(self.wait(1)[0])
+
+    def test_streamed_tool_step_is_not_sent(self):
+        self.fake.replies.append((200, named_sse(anthropic_events([], stop="tool_use", tool=True)), "sse"))
+        list(self.ask(self.client(), stream=True))
+        self.assertTrue(self.quiet())
+
+    def test_async_and_async_stream(self):
+        self.fake.replies += [(200, anthropic_message(TEXT), "json"),
+                              (200, named_sse(anthropic_events(["Refunds take 5 ", "working days."])), "sse")]
+
+        async def go():
+            c = self.client(asynchronous=True)
+            first = await self.ask(c)
+            stream = await self.ask(c, stream=True)
+            return first, [e async for e in stream]
+        first, events = asyncio.run(go())
+        self.assertEqual(first.content[0].text, ANSWER)
+        self.assertEqual(events[-1].type, "message_stop")
+        sent = self.wait(2)
+        self.assertEqual(len(sent), 2)
+        for p in sent:
+            self.check_payload(p)
+
+    def test_provider_error_reaches_the_app_unchanged_and_is_recorded(self):
+        self.fake.replies.append((500, {"type": "error", "error": {"type": "api_error", "message": "boom"}}, "json"))
+        with self.assertRaises(self.lib.InternalServerError):
+            self.ask(self.client())
+        p = self.wait(1)[0]
+        self.assertEqual((p["status"], p["response"], p["prompt"]), ("error", "", QUESTION))
+
+    def test_a_shiftlens_failure_never_breaks_the_call(self):
+        self.fake.replies.append((200, anthropic_message(TEXT), "json"))
+        with mock.patch.object(self.sl, "track", side_effect=RuntimeError("shiftlens is broken")):
+            self.assertEqual(self.ask(self.client()).content[0].text, ANSWER)
+
+
 class Versions(unittest.TestCase):
     def test_print_the_versions_tested(self):
         found = {}
