@@ -1,7 +1,8 @@
 """ShiftLens client: send each chatbot exchange to ShiftLens without slowing the bot.
 
     import shiftlens
-    shiftlens.auto(prompt_version="v1")   # track every OpenAI / Groq chat completion from here on
+    shiftlens.auto(prompt_version="v1")   # track every OpenAI / Groq chat completion and OpenAI
+                                          # Responses API call from here on
     # or, by hand:
     shiftlens.track(prompt, response, model_version="gpt-oss-20b", context=rag_text)
 
@@ -445,9 +446,93 @@ def _delta_asks_for_tools(chunk):
         return False
 
 
-def _record(kwargs, answer, t0, model=None, status="ok"):
+class _ChatAdapter:
+    """Chat Completions (OpenAI, Groq): how to read the question, the answer and a tool step."""
+    prompt = staticmethod(_prompt_of)
+    answer = staticmethod(_answer_of)
+    is_step = staticmethod(_asks_for_tools)
+
+    @staticmethod
+    def take(state, chunk):
+        state["parts"].append(_delta_of(chunk))
+        state["tools"] = state["tools"] or _delta_asks_for_tools(chunk)
+
+    @staticmethod
+    def final(state):
+        """The streamed answer, or None when the stream was a tool step."""
+        return None if state["tools"] else "".join(state["parts"])
+
+
+# Responses API output items the app itself must act on (run a tool, approve a call): a reply
+# with one of these is a step, not the answer. Tools the provider runs (web search, file search,
+# code interpreter) come back together with the final message, so those replies are answers.
+_CLIENT_STEPS = {"function_call", "custom_tool_call", "computer_call", "local_shell_call", "shell_call",
+                 "apply_patch_call", "mcp_approval_request"}
+
+
+def _get(obj, name, default=None):
+    return obj.get(name, default) if isinstance(obj, dict) else getattr(obj, name, default)
+
+
+class _ResponsesAdapter:
+    """OpenAI Responses API (client.responses.create), C1."""
+
+    @staticmethod
+    def prompt(kwargs):
+        """input is a string or a list of items; the question is the last user message."""
+        inp = kwargs.get("input")
+        if isinstance(inp, str):
+            return inp
+        for item in reversed(inp or []):
+            if _get(item, "role") == "user":
+                content = _get(item, "content")
+                if isinstance(content, str):
+                    return content
+                return "".join(str(_get(part, "text") or "") for part in content or []
+                               if _get(part, "type") in ("input_text", "text"))
+        return ""
+
+    @staticmethod
+    def answer(result):
+        try:
+            return _text(result.output_text)
+        except Exception:
+            return ""
+
+    @staticmethod
+    def is_step(result):
+        """A tool step, or no answer yet (background=True returns a queued response)."""
+        try:
+            if _get(result, "status") in ("queued", "in_progress"):
+                return True
+            types = [_get(item, "type") for item in _get(result, "output") or []]
+            if any(t in _CLIENT_STEPS for t in types):
+                return True
+            return not _ResponsesAdapter.answer(result) and any(str(t).endswith("_call") for t in types)
+        except Exception:
+            return False
+
+    @staticmethod
+    def take(state, event):
+        kind = _get(event, "type")
+        if kind == "response.output_text.delta":
+            state["parts"].append(_get(event, "delta") or "")
+        elif kind == "response.output_item.added" and _get(_get(event, "item"), "type") in _CLIENT_STEPS:
+            state["tools"] = True
+        elif kind in ("response.completed", "response.incomplete") and _get(event, "response") is not None:
+            state["response"] = _get(event, "response")
+
+    @staticmethod
+    def final(state):
+        done = state.get("response")
+        if done is not None:            # the finished response is the most reliable source
+            return None if _ResponsesAdapter.is_step(done) else _ResponsesAdapter.answer(done)
+        return None if state["tools"] else "".join(state["parts"])
+
+
+def _record(kwargs, answer, t0, model=None, status="ok", adapter=_ChatAdapter):
     try:
-        track(_prompt_of(kwargs), answer, model_version=kwargs.get("model") or model,
+        track(adapter.prompt(kwargs), answer, model_version=kwargs.get("model") or model,
               latency_ms=int((time.monotonic() - t0) * 1000), status=status)
     except Exception:
         pass
@@ -455,19 +540,25 @@ def _record(kwargs, answer, t0, model=None, status="ok"):
 
 class _Stream:
     """Passes every chunk through unchanged; records the joined text when the stream ends."""
-    def __init__(self, inner, kwargs, t0):
-        self._inner, self._kwargs, self._t0, self._parts, self._done = inner, kwargs, t0, [], False
-        self._tools = False
+    def __init__(self, inner, kwargs, t0, adapter=_ChatAdapter):
+        self._inner, self._kwargs, self._t0, self._done = inner, kwargs, t0, False
+        self._adapter, self._state = adapter, {"parts": [], "tools": False}
 
     def _take(self, chunk):
-        self._parts.append(_delta_of(chunk))
-        self._tools = self._tools or _delta_asks_for_tools(chunk)
+        try:
+            self._adapter.take(self._state, chunk)
+        except Exception:
+            pass
 
     def _finish(self):
         if not self._done:
             self._done = True
-            if not self._tools:          # a tool-call reply is a step, not an answer
-                _record(self._kwargs, "".join(self._parts), self._t0)
+            try:
+                answer = self._adapter.final(self._state)
+            except Exception:
+                return
+            if answer is not None:       # None: the stream was a tool step, not an answer
+                _record(self._kwargs, answer, self._t0, adapter=self._adapter)
 
     def __iter__(self):
         return self
@@ -509,67 +600,82 @@ class _Stream:
         return getattr(self._inner, name)
 
 
-def _wrap_sync(orig):
+def _after(result, kwargs, t0, adapter):
+    """What a wrapped call returns: the library's own result, or a pass-through stream wrapper."""
+    if kwargs.get("stream"):
+        try:
+            return _Stream(iter(result) if not hasattr(result, "__next__") and not hasattr(result, "__anext__")
+                           else result, kwargs, t0, adapter)
+        except Exception:
+            return result
+    try:
+        if not adapter.is_step(result):      # a tool-call reply is a step, not an answer
+            _record(kwargs, adapter.answer(result), t0, model=getattr(result, "model", None), adapter=adapter)
+    except Exception:
+        pass
+    return result
+
+
+def _wrap_sync(orig, adapter=_ChatAdapter):
     def create(self, *args, **kwargs):
         t0 = time.monotonic()
         try:
             result = orig(self, *args, **kwargs)
         except Exception:
-            _record(kwargs, "", t0, status="error")
+            _record(kwargs, "", t0, status="error", adapter=adapter)
             raise
-        if kwargs.get("stream"):
-            try:
-                return _Stream(iter(result) if not hasattr(result, "__next__") else result, kwargs, t0)
-            except Exception:
-                return result
-        if not _asks_for_tools(result):      # a tool-call reply is a step, not an answer
-            _record(kwargs, _answer_of(result), t0, model=getattr(result, "model", None))
-        return result
+        return _after(result, kwargs, t0, adapter)
     create.__shiftlens__ = True
     create.__wrapped__ = orig
     return create
 
 
-def _wrap_async(orig):
+def _wrap_async(orig, adapter=_ChatAdapter):
     async def create(self, *args, **kwargs):
         t0 = time.monotonic()
         try:
             result = await orig(self, *args, **kwargs)
         except Exception:
-            _record(kwargs, "", t0, status="error")
+            _record(kwargs, "", t0, status="error", adapter=adapter)
             raise
-        if kwargs.get("stream"):
-            try:
-                return _Stream(result, kwargs, t0)
-            except Exception:
-                return result
-        if not _asks_for_tools(result):
-            _record(kwargs, _answer_of(result), t0, model=getattr(result, "model", None))
-        return result
+        return _after(result, kwargs, t0, adapter)
     create.__shiftlens__ = True
     create.__wrapped__ = orig
     return create
 
 
+# What auto() patches: (library, module, sync class, async class, adapter). Only the class's
+# `create` method is replaced, by a wrapper that calls the original first and returns its result.
+_TARGETS = [
+    ("openai", "openai.resources.chat.completions", "Completions", "AsyncCompletions", _ChatAdapter),
+    ("groq", "groq.resources.chat.completions", "Completions", "AsyncCompletions", _ChatAdapter),
+    ("openai", "openai.resources.responses", "Responses", "AsyncResponses", _ResponsesAdapter),
+]
+
+
 def auto(prompt_version=None, mode=None, **init_kwargs):
-    """Track every chat completion of the OpenAI and Groq Python clients (sync, async,
-    streaming). Libraries that are not installed are skipped. Returns what was patched.
+    """Track every chat completion of the OpenAI and Groq Python clients and every OpenAI
+    Responses API call (sync, async, streaming). Libraries that are not installed are skipped.
+    Returns what was patched.
     prompt_version: name of your current prompt ("v1"); change it when you change the prompt.
     Calling auto() again with a new value switches to it."""
     import importlib
     if prompt_version is not None:
         _cfg["prompt_version"] = _clean_version(prompt_version)
     init(mode=mode, **init_kwargs)
-    for lib in ("openai", "groq"):
+    for lib, module, sync_name, async_name, adapter in _TARGETS:
         try:
-            mod = importlib.import_module(f"{lib}.resources.chat.completions")
+            mod = importlib.import_module(module)
         except Exception:
             continue
-        for cls_name, wrap in (("Completions", _wrap_sync), ("AsyncCompletions", _wrap_async)):
-            cls = getattr(mod, cls_name, None)
-            orig = getattr(cls, "create", None) if cls else None
-            if orig is None or getattr(orig, "__shiftlens__", False):
+        for cls_name, wrap in ((sync_name, _wrap_sync), (async_name, _wrap_async)):
+            try:
+                cls = getattr(mod, cls_name, None)
+                orig = getattr(cls, "create", None) if cls else None
+                if orig is None or getattr(orig, "__shiftlens__", False):
+                    continue
+                setattr(cls, "create", wrap(orig, adapter))
+                _state["patched"].append(f"{lib}.{cls_name}")
+            except Exception:
                 continue
-            setattr(cls, "create", wrap(orig))
-            _state["patched"].append(f"{lib}.{cls_name}")
     return list(_state["patched"])

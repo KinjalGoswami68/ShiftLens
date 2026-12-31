@@ -1,5 +1,5 @@
-"""C0: shiftlens.auto() against the real OpenAI and Groq client libraries (and, from C2,
-Anthropic), with a fake transport: the library's own HTTP client gets a MockTransport, so no
+"""C0: shiftlens.auto() against the real OpenAI (chat completions and, from C1, the Responses
+API) and Groq client libraries (and, from C2, Anthropic), with a fake transport: the library's own HTTP client gets a MockTransport, so no
 request leaves the machine and no key is needed.
 
 Skipped when a library is not installed (the everyday test run). The nightly "adapters" workflow
@@ -215,6 +215,131 @@ class OpenAIChat(ChatCompletionsMixin, LibCase):
 
 class GroqChat(ChatCompletionsMixin, LibCase):
     LIB, CLIENT, ASYNC_CLIENT, ERROR = "groq", "Groq", "AsyncGroq", "InternalServerError"
+
+
+def response_obj(output, status="completed", model="served-model"):
+    return {"id": "resp_1", "object": "response", "created_at": 1767139200, "model": model, "status": status,
+            "output": output, "parallel_tool_calls": True, "tool_choice": "auto", "tools": [], "error": None,
+            "incomplete_details": None, "instructions": None, "metadata": {}, "temperature": 1.0, "top_p": 1.0}
+
+
+def message_item(text):
+    return {"type": "message", "id": "msg_1", "status": "completed", "role": "assistant",
+            "content": [{"type": "output_text", "text": text, "annotations": []}]}
+
+
+FUNCTION_CALL = {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup_order",
+                 "arguments": "{\"id\": \"A1\"}", "status": "completed"}
+WEB_SEARCH = {"type": "web_search_call", "id": "ws_1", "status": "completed"}
+
+
+def response_events(parts, final_output):
+    events = [{"type": "response.created", "sequence_number": 0, "response": response_obj([], status="in_progress")}]
+    for i, t in enumerate(parts, 1):
+        events.append({"type": "response.output_text.delta", "sequence_number": i, "item_id": "msg_1",
+                       "output_index": 0, "content_index": 0, "delta": t, "logprobs": []})
+    events.append({"type": "response.completed", "sequence_number": len(parts) + 1, "response": response_obj(final_output)})
+    return events
+
+
+class OpenAIResponses(LibCase):
+    """C1: client.responses.create behaves like chat completions for ShiftLens."""
+    LIB = "openai"
+
+    def client(self, asynchronous=False):
+        cls = self.lib.AsyncOpenAI if asynchronous else self.lib.OpenAI
+        http = (self.hx.AsyncClient if asynchronous else self.hx.Client)(transport=self.hx.MockTransport(self.fake))
+        return cls(api_key="test-key", base_url="http://fake.test/v1", http_client=http, max_retries=0)
+
+    def ask(self, c, **kw):
+        kw.setdefault("input", QUESTION)
+        return c.responses.create(model="test-model", instructions="Be brief.", **kw)
+
+    def test_the_class_we_patch_is_still_there(self):
+        self.assertIn("openai.Responses", self.patched)
+        self.assertIn("openai.AsyncResponses", self.patched)
+
+    def test_answer_model_prompt_version_and_release(self):
+        self.fake.replies.append((200, response_obj([message_item(ANSWER)]), "json"))
+        result = self.ask(self.client())
+        self.assertEqual(type(result).__name__, "Response")
+        self.assertEqual(result.output_text, ANSWER)
+        self.check_payload(self.wait(1)[0])
+        self.assertTrue(str(self.fake.requests[0].url).endswith("/responses"))
+
+    def test_question_from_a_list_of_input_items(self):
+        self.fake.replies.append((200, response_obj([message_item(ANSWER)]), "json"))
+        self.ask(self.client(), input=[{"role": "developer", "content": "Be brief."},
+                                       {"role": "user", "content": [{"type": "input_text", "text": QUESTION}]}])
+        self.check_payload(self.wait(1)[0])
+
+    def test_tool_step_is_not_sent_and_the_answer_after_it_is(self):
+        self.fake.replies += [(200, response_obj([FUNCTION_CALL]), "json"), (200, response_obj([message_item(ANSWER)]), "json")]
+        c = self.client()
+        tools = [{"type": "function", "name": "lookup_order", "parameters": {"type": "object"}}]
+        first = self.ask(c, tools=tools)
+        self.assertEqual(first.output[0].type, "function_call")
+        self.assertTrue(self.quiet())
+        self.ask(c, tools=tools, input=[{"role": "user", "content": QUESTION}, FUNCTION_CALL,
+                                        {"type": "function_call_output", "call_id": "call_1", "output": "{\"days\": 5}"}])
+        sent = self.wait(1)
+        self.assertEqual(len(sent), 1)
+        self.check_payload(sent[0])
+
+    def test_provider_run_tools_still_count_as_an_answer(self):
+        self.fake.replies.append((200, response_obj([WEB_SEARCH, message_item(ANSWER)]), "json"))
+        self.ask(self.client(), tools=[{"type": "web_search"}])
+        self.check_payload(self.wait(1)[0])
+
+    def test_background_response_is_not_an_answer_yet(self):
+        self.fake.replies.append((200, response_obj([], status="queued"), "json"))
+        self.ask(self.client(), background=True)
+        self.assertTrue(self.quiet())
+
+    def test_stream_passes_every_event_and_records_the_answer(self):
+        parts = ["Refunds take ", "5 working ", "days."]
+        self.fake.replies.append((200, sse(response_events(parts, [message_item(ANSWER)])), "sse"))
+        events = list(self.ask(self.client(), stream=True))
+        self.assertEqual([e.type for e in events][:2], ["response.created", "response.output_text.delta"])
+        self.assertEqual("".join(e.delta for e in events if e.type == "response.output_text.delta"), ANSWER)
+        self.check_payload(self.wait(1)[0])
+
+    def test_streamed_tool_step_is_not_sent(self):
+        events = [{"type": "response.created", "sequence_number": 0, "response": response_obj([], status="in_progress")},
+                  {"type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": FUNCTION_CALL},
+                  {"type": "response.completed", "sequence_number": 2, "response": response_obj([FUNCTION_CALL])}]
+        self.fake.replies.append((200, sse(events), "sse"))
+        list(self.ask(self.client(), stream=True))
+        self.assertTrue(self.quiet())
+
+    def test_async_and_async_stream(self):
+        self.fake.replies += [(200, response_obj([message_item(ANSWER)]), "json"),
+                              (200, sse(response_events(["Refunds take 5 ", "working days."], [message_item(ANSWER)])), "sse")]
+
+        async def go():
+            c = self.client(asynchronous=True)
+            first = await self.ask(c)
+            stream = await self.ask(c, stream=True)
+            return first, [e async for e in stream]
+        first, events = asyncio.run(go())
+        self.assertEqual(first.output_text, ANSWER)
+        self.assertEqual(events[-1].type, "response.completed")
+        sent = self.wait(2)
+        self.assertEqual(len(sent), 2)
+        for p in sent:
+            self.check_payload(p)
+
+    def test_provider_error_reaches_the_app_unchanged_and_is_recorded(self):
+        self.fake.replies.append((500, {"error": {"message": "boom", "type": "server_error"}}, "json"))
+        with self.assertRaises(self.lib.InternalServerError):
+            self.ask(self.client())
+        p = self.wait(1)[0]
+        self.assertEqual((p["status"], p["response"], p["prompt"]), ("error", "", QUESTION))
+
+    def test_a_shiftlens_failure_never_breaks_the_call(self):
+        self.fake.replies.append((200, response_obj([message_item(ANSWER)]), "json"))
+        with mock.patch.object(self.sl, "track", side_effect=RuntimeError("shiftlens is broken")):
+            self.assertEqual(self.ask(self.client()).output_text, ANSWER)
 
 
 class Versions(unittest.TestCase):
