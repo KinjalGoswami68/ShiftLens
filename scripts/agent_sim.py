@@ -138,6 +138,125 @@ def plan(rng, b):
     return q, steps
 
 
+# ---- the held-out agent: a travel desk (different tools, shares and step counts) -----------------
+# Built after the cut-offs were chosen on the Volt agent and never used to choose them.
+#   search    40%  search_flights 1-4 times (other dates, other arguments), 30% also get_fare_rules
+#   booking   20%  search_flights 1-3 times, check_seat_map, hold_booking, take_payment, send_itinerary
+#   change    15%  get_fare_rules, search_flights 0-2 times, 40% hold_booking
+#   visa      10%  check_visa, 30% also get_weather
+#   general   15%  no tool, 30% get_weather
+T_MIX = {"search": 0.40, "booking": 0.20, "change": 0.15, "visa": 0.10, "general": 0.15}
+T_FAIL = {"search_flights": 0.05, "get_fare_rules": 0.02, "check_seat_map": 0.02, "hold_booking": 0.03,
+          "take_payment": 0.05, "send_itinerary": 0.01, "check_visa": 0.02, "get_weather": 0.01, "rebook_flight": 0.02}
+T_MS = {"search_flights": 1500, "get_fare_rules": 200, "check_seat_map": 350, "hold_booking": 800,
+        "take_payment": 1200, "send_itinerary": 300, "check_visa": 250, "get_weather": 150, "rebook_flight": 900}
+T_NORMAL = {"mix": T_MIX, "fail": T_FAIL, "skip_fares": 0.0, "wrong_fares": 0.0, "loop": 0.0, "extra": 0.0,
+            "new_tool": 0.0, "skip_visa": 0.0, "versions": ("v1", "model-a", "tools-1")}
+
+
+def _t(**kw):
+    out = {**T_NORMAL, **kw}
+    if "fail" in kw:
+        out["fail"] = {**T_FAIL, **kw["fail"]}
+    return out
+
+
+T_CASES = {
+    "quiet": ("nothing changes", T_NORMAL, []),
+    "quiet_mix": ("the question mix shifts (bookings 20% -> 30%, searches 40% -> 30%)",
+                  _t(mix={"search": 0.30, "booking": 0.30, "change": 0.15, "visa": 0.10, "general": 0.15}), []),
+    "quiet_version_bump": ("model a -> model c, same behaviour", _t(versions=("v1", "model-c", "tools-1")), []),
+    "dropped_tool": ("prompt v2: 90% of the time the agent quotes fares without get_fare_rules",
+                     _t(skip_fares=0.9, versions=("v2", "model-a", "tools-1")), [("tool_dropped", "get_fare_rules")]),
+    "wrong_tool": ("prompt v2: 70% of the time check_seat_map instead of get_fare_rules",
+                   _t(wrong_fares=0.7, versions=("v2", "model-a", "tools-1")), [("tool_dropped", "get_fare_rules")]),
+    "loop": ("model b: 25% of runs repeat one search 3 times with the same arguments",
+             _t(loop=0.25, versions=("v1", "model-b", "tools-1")), [("loop", None)]),
+    "failure_jump": ("no version change: the flight search fails 30% of calls",
+                     _t(fail={"search_flights": 0.30}), [("failures_up", "search_flights")]),
+    "more_steps": ("model b: 60% of runs search 2-3 more dates",
+                   _t(extra=0.6, versions=("v1", "model-b", "tools-1")), [("more_steps", None)]),
+    "tool_definition_change": ("tools-2: get_fare_rules' new schema makes 50% of calls fail",
+                               _t(fail={"get_fare_rules": 0.50}, versions=("v1", "model-a", "tools-2")),
+                               [("failures_up", "get_fare_rules")]),
+    "new_tool": ("no version change: 15% of runs call rebook_flight, never used before",
+                 _t(new_tool=0.15), [("tool_new", "rebook_flight")]),
+    "rare_tool_dropped": ("prompt v2: visa questions (10%) answered without check_visa",
+                          _t(skip_visa=1.0, versions=("v2", "model-a", "tools-1")), [("tool_dropped", "check_visa")]),
+    "rare_tool_failing": ("no version change: send_itinerary fails 60% of calls (about 20% of runs)",
+                          _t(fail={"send_itinerary": 0.6}), [("failures_up", "send_itinerary")]),
+}
+
+
+def plan_travel(rng, b):
+    kind = _pick(rng, b["mix"])
+    steps = []
+
+    def call(tool, args, retries=2):
+        for _ in range(retries + 1):
+            ok = rng.random() >= b["fail"].get(tool, 0.0)
+            steps.append((tool, args, ok, int(T_MS[tool] * rng.lognormvariate(0, 0.5))))
+            if ok:
+                return
+
+    def searches(lo, hi):
+        route = rng.choice(["DEL-BOM", "BLR-SIN", "BOM-DXB", "MAA-CCU"])
+        for d in rng.sample(range(1, 30), rng.randint(lo, hi)):
+            call("search_flights", {"route": route, "day": d})
+        if rng.random() < b["loop"]:
+            for _ in range(2):
+                steps.append(("search_flights", {"route": route, "day": 0}, True, T_MS["search_flights"]))
+            steps.append(("search_flights", {"route": route, "day": 0}, True, T_MS["search_flights"]))
+        if rng.random() < b["extra"]:
+            for d in rng.sample(range(31, 60), rng.randint(2, 3)):
+                call("search_flights", {"route": route, "day": d}, retries=0)
+        return route
+
+    def fares(route):
+        if rng.random() < b["skip_fares"]:
+            return
+        if rng.random() < b["wrong_fares"]:
+            call("check_seat_map", {"route": route})
+        else:
+            call("get_fare_rules", {"route": route})
+
+    if kind == "search":
+        q = "Cheapest flight next week?"
+        route = searches(1, 4)
+        if rng.random() < 0.3:
+            fares(route)
+    elif kind == "booking":
+        q = "Book me on the morning flight."
+        route = searches(1, 3)
+        call("check_seat_map", {"route": route})
+        call("hold_booking", {"route": route})
+        call("take_payment", {"route": route}, retries=1)
+        call("send_itinerary", {"route": route})
+    elif kind == "change":
+        q = "Can I change my ticket?"
+        fares("current")
+        if rng.random() < 0.7:
+            searches(1, 2)
+        if rng.random() < 0.4:
+            call("hold_booking", {"route": "current"})
+    elif kind == "visa":
+        q = "Do I need a visa for Singapore?"
+        if rng.random() >= b["skip_visa"]:
+            call("check_visa", {"country": "SG"})
+        if rng.random() < 0.3:
+            call("get_weather", {"city": "SIN"})
+    else:
+        q = "What is your baggage allowance?"
+        if rng.random() < 0.3:
+            call("get_weather", {"city": "DEL"})
+    if rng.random() < b["new_tool"]:
+        call("rebook_flight", {"kind": kind}, retries=0)
+    return q, steps
+
+
+AGENTS = {"volt": (plan, NORMAL, CASES), "travel": (plan_travel, T_NORMAL, T_CASES)}
+
+
 class Recorder:
     """The real SDK in hosted mode with a fake key; payloads are caught instead of posted."""
 
@@ -174,17 +293,19 @@ class Recorder:
         shutil.rmtree(self.home, ignore_errors=True)
 
 
-def stream(case, seed, before=300, after=100, rec=None):
+def stream(case, seed, before=300, after=100, rec=None, agent="volt"):
     """`before` normal runs, then `after` runs of the case: the payloads the SDK would send, with
-    id (position in the stream), the versions, and duration_ms from the scripted step times."""
-    rng = random.Random(f"{case}:{seed}")
+    id (position in the stream), the versions, and duration_ms from the scripted step times.
+    agent: "volt" (the cut-offs were chosen on it) or "travel" (held out)."""
+    plan_fn, normal, cases = AGENTS[agent]
+    rng = random.Random(f"{case}:{seed}" if agent == "volt" else f"{agent}:{case}:{seed}")
     own = rec is None
     rec = rec or Recorder()
     try:
         runs, metas = [], []
         for i in range(before + after):
-            b = NORMAL if i < before else CASES[case][1]
-            q, steps = plan(rng, b)
+            b = normal if i < before else cases[case][1]
+            q, steps = plan_fn(rng, b)
             rec.record(q, steps, b["versions"])
             metas.append((b["versions"], sum(s[3] for s in steps) + 800))
             if len(metas) % 200 == 0 or i == before + after - 1:
@@ -201,12 +322,13 @@ def stream(case, seed, before=300, after=100, rec=None):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--agent", default="volt", choices=sorted(AGENTS))
     ap.add_argument("--case", default="loop", choices=sorted(CASES))
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--show", type=int, default=3)
     a = ap.parse_args()
-    runs = stream(a.case, a.seed, before=40, after=20)
-    print(f"{a.case}: {CASES[a.case][0]}")
+    runs = stream(a.case, a.seed, before=40, after=20, agent=a.agent)
+    print(f"{a.agent} {a.case}: {AGENTS[a.agent][2][a.case][0]}")
     for r in runs[-a.show:]:
         print(json.dumps({k: r[k] for k in ("id", "question", "steps", "prompt_version", "model_version",
                                             "tools_version", "duration_ms")}, indent=1)[:1500])

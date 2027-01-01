@@ -39,6 +39,7 @@ NS = (10, 20, 30)
 ALPHAS = (0.01, 0.001, 0.0001)
 STEP = 10
 BASELINE_MAX = 300
+FROZEN = (30, 0.001)      # the working setting the owner accepted on 1 Jan 2027 (N, cut-off)
 HISTORIES = (300, 40)     # normal runs before the change: a bot with history, and a new one (Part E learns from ~30)
 AFTER = 100
 
@@ -86,13 +87,14 @@ def expected_hit(key, expected):
     return any(key[0] == k and (t is None or key[1] == t) for k, t in expected)
 
 
-def score_case(case, streams, change):
+def score_case(case, streams, change, cases=None, grid=None):
     """{(n, alpha): {...}} for one case over its seeds' streams."""
-    expected = agent_sim.CASES[case][2]
+    expected = (cases or agent_sim.CASES)[case][2]
     out = {}
-    for n in NS:
+    grid = grid or [(n, a) for n in NS for a in ALPHAS]
+    for n in sorted({g[0] for g in grid}):
         pts = [replay(s, n) for s in streams]
-        for a in ALPHAS:
+        for a in [g[1] for g in grid if g[0] == n]:
             caught, delays, modes, false, also = 0, [], {}, 0, {}
             for p in pts:
                 inc = incidents(p, a, n)
@@ -112,13 +114,14 @@ def score_case(case, streams, change):
     return out
 
 
-def quiet_rate(streams):
+def quiet_rate(streams, grid=None):
     """False incidents per 1,000 checked runs on long quiet streams, per (n, alpha)."""
     out = {}
-    for n in NS:
+    grid = grid or [(n, a) for n in NS for a in ALPHAS]
+    for n in sorted({g[0] for g in grid}):
         pts = [replay(s, n) for s in streams]
         checked = sum(len(s) - runchecks.MIN_BASELINE_RUNS - n + 1 for s in streams)
-        for a in ALPHAS:
+        for a in [g[1] for g in grid if g[0] == n]:
             false = sum(len(incidents(p, a, n)) for p in pts)
             kinds = {}
             for p in pts:
@@ -132,7 +135,22 @@ def fmt_alpha(a):
     return f"{a:g}"
 
 
-def write_md(res, quiet, args):
+def case_cell(x, has_expected):
+    c = f"{x['caught']}/{x['seeds']}" if has_expected else "-"
+    if has_expected and x["delay"] is not None:
+        c += f", {x['delay']:g} runs (" + ", ".join(f"{m} {v}" for m, v in sorted(x["modes"].items())) + ")"
+    if x["false"]:
+        c += f"; **{x['false']} false**"
+    if x["also"]:
+        c += "; also " + ", ".join(f"{k} {v}" for k, v in sorted(x["also"].items()))
+    return c
+
+
+TIDY = ("**Scripted runs are tidier than real traffic, so the real false-incident rate will be higher than "
+        "this.**")
+
+
+def write_md(res, quiet, args, held=None, held_quiet=None):
     L = ["# Agent scorecard", "",
          "Scripted agent runs, no AI calls: `scripts/agent_sim.py` (the Volt support agent, four tools, the real",
          "SDK run recorder) replayed through `shiftlens.engine.runchecks` by `scripts/agent_scorecard.py`.",
@@ -164,7 +182,8 @@ def write_md(res, quiet, args):
           "(a loop that also adds steps), so the false-incident numbers are an upper bound.",
           "- Run time is learned and shown, never a signal.", ""]
     L += ["## False incidents on normal runs", "",
-          f"Long quiet streams: {args.seeds} seeds x {args.quiet_runs} normal runs. False incidents per 1,000 runs checked.", "",
+          f"Long quiet streams: {args.seeds} seeds x {args.quiet_runs} normal runs. False incidents per 1,000 runs checked. "
+          + TIDY, "",
           "| N | " + " | ".join(f"cut-off {fmt_alpha(a)}" for a in ALPHAS) + " |",
           "|---|" + "---|" * len(ALPHAS)]
     for n in NS:
@@ -200,6 +219,24 @@ def write_md(res, quiet, args):
                 cells.append(c)
             L.append(f"| {case} | {agent_sim.CASES[case][0]} | " + " | ".join(cells) + " |")
         L.append("")
+    if held:
+        n, a = FROZEN
+        q = held_quiet[FROZEN]
+        L += [f"## Held-out agent (travel desk), frozen at N = {n}, cut-off {fmt_alpha(a)}", "",
+              "A second scripted agent built after the setting was chosen and never used to choose it: eight tools "
+              "with other usage shares (flight search in about 70% of runs, 1 to 4 searches each, so step counts vary "
+              "more), other failure rates and another question mix (`agent_sim.plan_travel`). Same cases, same "
+              "number of seeds.", "",
+              f"False incidents on normal runs: **{q['per_1000']} per 1,000 runs** ({q['false']} in {q['runs']:,}"
+              + ("; " + ", ".join(f"{v} {k}" for k, v in sorted(q["kinds"].items())) if q["kinds"] else "")
+              + f"). Volt at the same setting: {quiet[FROZEN]['per_1000']} per 1,000. " + TIDY, "",
+              "| case | what changes | " + " | ".join(f"{h} normal runs before" for h in HISTORIES) + " |",
+              "|---|---|" + "---|" * len(HISTORIES)]
+        for case in agent_sim.T_CASES:
+            has = bool(agent_sim.T_CASES[case][2])
+            L.append(f"| {case} | {agent_sim.T_CASES[case][0]} | "
+                     + " | ".join(case_cell(held[h][case][FROZEN], has) for h in HISTORIES) + " |")
+        L.append("")
     return "\n".join(L) + "\n"
 
 
@@ -224,16 +261,28 @@ def main():
         longq = [agent_sim.stream("quiet", 100 + s, args.quiet_runs, 0, rec) for s in range(1, args.seeds + 1)]
         quiet = quiet_rate(longq)
         print("long quiet", {f"N{n} a{fmt_alpha(a)}": v["per_1000"] for (n, a), v in quiet.items()})
+        held = {}
+        for h in HISTORIES:
+            held[h] = {}
+            for case in agent_sim.T_CASES:
+                streams = [agent_sim.stream(case, s, h, AFTER, rec, agent="travel") for s in range(1, args.seeds + 1)]
+                held[h][case] = score_case(case, streams, h, agent_sim.T_CASES, [FROZEN])
+                print("travel", h, case, (held[h][case][FROZEN]["caught"], held[h][case][FROZEN]["false"]), flush=True)
+        held_quiet = quiet_rate([agent_sim.stream("quiet", 100 + s, args.quiet_runs, 0, rec, agent="travel")
+                                 for s in range(1, args.seeds + 1)], [FROZEN])
+        print("travel long quiet", held_quiet[FROZEN]["per_1000"])
     finally:
         rec.close()
     secs = time.time() - t0
-    md = write_md(res, quiet, args)
+    md = write_md(res, quiet, args, held, held_quiet)
     if not args.no_write:
         (ROOT / "docs" / "AGENT_SCORECARD.md").write_text(md, encoding="utf-8", newline="\n")
         print("wrote docs/AGENT_SCORECARD.md")
     if args.json:
         raw = {"cases": {f"{h}|{c}": {f"{n}|{a}": v for (n, a), v in r.items()} for h in res for c, r in res[h].items()},
-               "quiet": {f"{n}|{a}": v for (n, a), v in quiet.items()}}
+               "quiet": {f"{n}|{a}": v for (n, a), v in quiet.items()},
+               "held_out": {f"{h}|{c}": r[FROZEN] for h in held for c, r in held[h].items()},
+               "held_out_quiet": held_quiet[FROZEN]}
         Path(args.json).write_text(json.dumps(raw, indent=1), encoding="utf-8")
     print(f"{secs:.0f} s")
 

@@ -21,7 +21,7 @@ Each case: 300 or 40 normal runs, then 100 runs with the change, 10 seeds. Check
 
 ## False incidents on normal runs
 
-Long quiet streams: 10 seeds x 5000 normal runs. False incidents per 1,000 runs checked.
+Long quiet streams: 10 seeds x 5000 normal runs. False incidents per 1,000 runs checked. **Scripted runs are tidier than real traffic, so the real false-incident rate will be higher than this.**
 
 | N | cut-off 0.01 | cut-off 0.001 | cut-off 0.0001 |
 |---|---|---|---|
@@ -134,4 +134,25 @@ Caught: seeds where the expected signal fired after the change / seeds. Runs: me
 | new_tool | no version change: 20% of runs call escalate_to_human, never used before | 6/10, 30 runs (rolling 6) | 3/10, 30 runs (rolling 3) | 2/10, 30 runs (rolling 2) |
 | rare_tool_dropped | prompt v2: warranty questions (8%) answered without check_warranty | 0/10 | 0/10 | 0/10 |
 | rare_tool_failing | no version change: the ticket system fails 60% of create_ticket calls (12% of runs) | 0/10 | 0/10 | 0/10 |
+
+## Held-out agent (travel desk), frozen at N = 30, cut-off 0.001
+
+A second scripted agent built after the setting was chosen and never used to choose it: eight tools with other usage shares (flight search in about 70% of runs, 1 to 4 searches each, so step counts vary more), other failure rates and another question mix (`agent_sim.plan_travel`). Same cases, same number of seeds.
+
+False incidents on normal runs: **0.16 per 1,000 runs** (8 in 49,410; 6 more_steps, 2 tool_dropped). Volt at the same setting: 0.02 per 1,000. **Scripted runs are tidier than real traffic, so the real false-incident rate will be higher than this.**
+
+| case | what changes | 300 normal runs before | 40 normal runs before |
+|---|---|---|---|
+| quiet | nothing changes | -; **1 false** | - |
+| quiet_mix | the question mix shifts (bookings 20% -> 30%, searches 40% -> 30%) | - | - |
+| quiet_version_bump | model a -> model c, same behaviour | -; **2 false** | -; **2 false** |
+| dropped_tool | prompt v2: 90% of the time the agent quotes fares without get_fare_rules | 9/10, 40 runs (rolling 5, version 4); **1 false** | 3/10, 30 runs (rolling 2, version 1) |
+| wrong_tool | prompt v2: 70% of the time check_seat_map instead of get_fare_rules | 1/10, 30 runs (version 1); **1 false**; also more_steps 1 | 0/10 |
+| loop | model b: 25% of runs repeat one search 3 times with the same arguments | 10/10, 20 runs (rolling 10) | 4/10, 30 runs (rolling 1, version 3) |
+| failure_jump | no version change: the flight search fails 30% of calls | 8/10, 30 runs (rolling 8); **1 false** | 2/10, 35 runs (rolling 2) |
+| more_steps | model b: 60% of runs search 2-3 more dates | 3/10, 40 runs (rolling 2, version 1) | 2/10, 65 runs (rolling 2) |
+| tool_definition_change | tools-2: get_fare_rules' new schema makes 50% of calls fail | 8/10, 30 runs (rolling 5, version 3); **1 false** | 0/10 |
+| new_tool | no version change: 15% of runs call rebook_flight, never used before | 8/10, 20 runs (rolling 8) | 2/10, 40 runs (rolling 2) |
+| rare_tool_dropped | prompt v2: visa questions (10%) answered without check_visa | 0/10 | 0/10 |
+| rare_tool_failing | no version change: send_itinerary fails 60% of calls (about 20% of runs) | 7/10, 30 runs (rolling 7) | 1/10, 70 runs (rolling 1) |
 
