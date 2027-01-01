@@ -114,6 +114,20 @@ export interface IncidentDetail {
   new_topics?: { cluster_id: string; name: string }[];      // M15: Munito topic names, optional
 }
 
+/** Agent runs (phase 25 / B3): one question, its tool steps, the final answer. Per step only the
+ *  tool's name, ok, time, exact/guessed and a keyed hash of the arguments are ever stored. */
+export interface RunStep { tool: string; ok: boolean | null; ms: number | null; status_source: "exact" | "guessed"; args_hash: string | null }
+export interface RunSummary {
+  id: number; request_id: string; created_at: string; status: "ok" | "error" | "timeout" | "incomplete";
+  prompt_version: string | null; model_version: string | null; tools_version: string | null;
+  model_calls: number; steps_count: number; failed_steps: number; max_repeat: number; duration_ms: number | null;
+  tools: string[]; question?: string | null; flagged?: boolean;
+}
+export interface RunDetail extends RunSummary {
+  steps: RunStep[]; question: string | null; answer: string | null; quality_flags: string[];
+  distance: number | null; flagged: boolean;
+}
+
 export interface Registered { company_id: number; company_name: string; api_key: string }
 
 export interface AskCite { id: string; label: string; title: string; kind: "answer" | "signal" }
@@ -161,6 +175,8 @@ export const paths = {
   health: () => (isDemo() ? "/demo/volt/health" : "/bot/health"),
   incidents: () => (isDemo() ? "/demo/volt/incidents" : "/incidents"),
   incident: (id: number | string) => (isDemo() ? `/demo/volt/incidents/${id}` : `/incidents/${id}`),
+  runs: () => "/runs?limit=200",           // not in the demo: the Volt bot answers without tools
+  run: (id: number | string) => `/runs/${id}`,
 };
 
 // ---- request ----------------------------------------------------------------------

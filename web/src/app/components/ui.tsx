@@ -44,6 +44,19 @@ export function StatusBadge({ status }: { status: "open" | "resolved" }) {
     : <span className={cx(BADGE, TONE.grey)}>resolved</span>;
 }
 
+/** An agent run's status: ok, error, timeout, incomplete. */
+export function RunStatusBadge({ status }: { status: string }) {
+  const tone = status === "ok" ? TONE.ok : status === "incomplete" ? TONE.warn : TONE.bad;
+  return <span className={cx(BADGE, tone)}>{status}</span>;
+}
+
+/** One tool step: ok, failed, or unknown (the result was not seen). */
+export function StepBadge({ ok }: { ok: boolean | null }) {
+  if (ok === true) return <span className={cx(BADGE, TONE.ok)}>ok</span>;
+  if (ok === false) return <span className={cx(BADGE, TONE.bad)}>failed</span>;
+  return <span className={cx(BADGE, TONE.grey)}>unknown</span>;
+}
+
 // ---- panel, stat tile, empty state ----------------------------------------------------
 
 export function Card({ title, children, className, action }:
@@ -83,7 +96,7 @@ export function EmptyState({ title, children, action }: { title: string; childre
   return (
     <div className="panel p-6 sm:p-8 grid gap-6 sm:grid-cols-[auto_1fr] items-center">
       <pre className="m-0 font-mono text-[11px] leading-[14px] text-subtle select-none" aria-hidden>{QUIET}</pre>
-      <div>
+      <div className="min-w-0">
         <h2 className="text-lg m-0">{title}</h2>
         {children && <div className="text-muted mt-1.5">{children}</div>}
         {action && <div className="mt-5">{action}</div>}

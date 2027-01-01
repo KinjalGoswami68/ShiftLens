@@ -759,17 +759,25 @@ def _run(row, full=False):
 
 
 def list_runs(conn, company_id, limit=50):
+    """Newest first, each with the start of its question and whether its answer was flagged."""
     cursor = conn.cursor()
-    cursor.execute(f"""SELECT {_RUN_COLS} FROM agent_runs r WHERE r.company_id = %s
+    cursor.execute(f"""SELECT {_RUN_COLS}, left(o.prompt, 200), o.is_anomaly
+                       FROM agent_runs r LEFT JOIN outputs o ON o.id = r.output_id AND o.company_id = r.company_id
+                       WHERE r.company_id = %s
                        ORDER BY r.created_at DESC, r.id DESC LIMIT %s""", (int(company_id), int(limit)))
-    return [_run(r) for r in cursor.fetchall()]
+    out = []
+    for row in cursor.fetchall():
+        run = _run(row)
+        run.update({"question": row[13], "flagged": bool(row[14])})
+        out.append(run)
+    return out
 
 
 def get_run(conn, company_id, run_id):
     """One run with its steps, question and final answer; None if not this bot's."""
     cursor = conn.cursor()
     cursor.execute(f"""SELECT {_RUN_COLS}, o.prompt, o.response, o.quality_flags, o.similarity, o.is_anomaly
-                       FROM agent_runs r LEFT JOIN outputs o ON o.id = r.output_id
+                       FROM agent_runs r LEFT JOIN outputs o ON o.id = r.output_id AND o.company_id = r.company_id
                        WHERE r.company_id = %s AND r.id = %s""", (int(company_id), int(run_id)))
     row = cursor.fetchone()
     if not row:

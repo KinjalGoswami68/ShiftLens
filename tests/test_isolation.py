@@ -352,6 +352,9 @@ class KeyRoutes(Base):
             cur.execute("SELECT company_id, output_id IS NOT NULL FROM agent_runs WHERE request_id = 'A-run-new'")
             self.assertEqual(cur.fetchall(), [(self.bots["A"], True)])
         self.check("bot key", "GET", f"/runs/{r.json()['run']['id']}", "bot key of A (its new run)", k, {200})
+        listed = self.check("bot key", "GET", "/runs", "bot key of A (new run listed with its question)", k, {200})
+        row = next(x for x in listed.json()["runs"] if x["request_id"] == "A-run-new")
+        self.assertEqual(row["question"], "where is order 5?"); self.assertIsInstance(row["flagged"], bool)
         self.check("bot key", "POST", "/ingest", "bot key of A (stores to A only)", k, {200},
                    {"prompt": "hello", "response": "hi", "request_id": "A-new"})
         self.check("bot key", "DELETE", "/company", "bot key of A (deletes A only)", k, {200})

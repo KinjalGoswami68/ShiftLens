@@ -411,14 +411,14 @@ class SqliteStore:
     def list_runs(self, bot_id, limit=50, failed_only=False):
         """Newest first, each with its question and whether its answer was flagged."""
         where = " AND (r.failed_steps > 0 OR r.status != 'ok')" if failed_only else ""
-        rows = self.conn.execute(f"""SELECT {self._RUN_COLS}, o.prompt, o.is_anomaly, o.quality_flags
+        rows = self.conn.execute(f"""SELECT {self._RUN_COLS}, o.prompt, o.is_anomaly
                                      FROM runs r LEFT JOIN outputs o ON o.id = r.output_id
                                      WHERE r.bot_id = ?{where}
                                      ORDER BY r.created_at DESC, r.id DESC LIMIT ?""", (int(bot_id), int(limit))).fetchall()
         out = []
         for r in rows:
             run = self._run(r)
-            run.update({"question": r[13], "flagged": bool(r[14]) or bool(json.loads(r[15]) if r[15] else [])})
+            run.update({"question": r[13], "flagged": bool(r[14])})
             out.append(run)
         return out
 

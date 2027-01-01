@@ -10,6 +10,8 @@ import Setup from "./screens/Setup";
 import TryPage from "./screens/TryPage";
 import Admin from "./screens/Admin";
 import Account from "./screens/Account";
+import Runs from "./screens/Runs";
+import RunDetail from "./screens/RunDetail";
 import { finishSignIn, isAuthReturn } from "./auth";
 
 const BASE = import.meta.env.BASE_URL;          // "/ShiftLens/"
@@ -48,7 +50,7 @@ function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
 }
 
 function NavLink({ to, cur, children }: { to: Route; cur: Route; children: ReactNode }) {
-  const active = to.name === cur.name || (to.name === "incidents" && cur.name === "incident");
+  const active = to.name === cur.name || (to.name === "incidents" && cur.name === "incident") || (to.name === "runs" && cur.name === "run");
   return (
     <a href={href(to)} aria-current={active ? "page" : undefined}
        className={`px-3 h-9 inline-flex items-center rounded-full text-sm no-underline whitespace-nowrap transition-colors duration-150 ${active ? "text-text bg-raised shadow-[inset_0_0_0_1px_var(--edge-strong)]" : "text-muted hover:text-text"}`}>
@@ -83,6 +85,8 @@ export default function App() {
   else if (!signedIn) screen = <SignIn onSignedIn={() => bump(x => x + 1)} />;
   else if (route.name === "incident") screen = <IncidentDetail id={route.id} key={route.id} />;
   else if (route.name === "health") screen = <BotHealth />;
+  else if (route.name === "runs" && !demo) screen = <Runs />;
+  else if (route.name === "run" && !demo) screen = <RunDetail id={route.id} key={route.id} />;
   else screen = <Incidents />;
 
   return (
@@ -103,9 +107,10 @@ export default function App() {
             {PRODUCT_NAME}
           </a>
           {(
-            <nav aria-label="Main" className="order-last sm:order-none basis-full sm:basis-auto flex items-center gap-1 -mx-3 sm:mx-0">
+            <nav aria-label="Main" className="order-last sm:order-none basis-full sm:basis-auto flex flex-wrap sm:flex-nowrap items-center gap-1 -mx-3 sm:mx-0">
               {signedIn && <NavLink to={{ name: "incidents" }} cur={route}>Incidents</NavLink>}
               {signedIn && <NavLink to={{ name: "health" }} cur={route}>Bot health</NavLink>}
+              {!demo && signedIn && <NavLink to={{ name: "runs" }} cur={route}>Runs</NavLink>}
               {!demo && signedIn && <NavLink to={{ name: "setup" }} cur={route}>Setup</NavLink>}
               <NavLink to={{ name: "try" }} cur={route}><span className="sm:hidden">Try</span><span className="hidden sm:inline">Try without code</span></NavLink>
               {!demo && <NavLink to={{ name: "account" }} cur={route}>Account</NavLink>}
@@ -119,7 +124,7 @@ export default function App() {
         </div>
       </header>
       <main id="main" className="flex-1 w-full max-w-[1200px] mx-auto px-4 sm:px-8 py-10 sm:py-14">
-        <div className="rise" key={route.name === "incident" ? `i${route.id}` : route.name}>{screen}</div>
+        <div className="rise" key={route.name === "incident" ? `i${route.id}` : route.name === "run" ? `r${route.id}` : route.name}>{screen}</div>
       </main>
       <footer className="border-t border-line">
         <div className="max-w-[1200px] mx-auto px-4 sm:px-8 py-6 flex flex-wrap gap-x-6 gap-y-2 text-xs text-subtle">
