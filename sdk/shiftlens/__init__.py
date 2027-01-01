@@ -44,6 +44,8 @@ _cfg = {"api_key": os.environ.get("SHIFTLENS_API_KEY") or os.environ.get("SENTIN
         "prompt_version": None,             # set by auto(prompt_version=...) or SHIFTLENS_PROMPT_VERSION
         "mode": (os.environ.get("SHIFTLENS_MODE") or "hosted").strip().lower()}   # "hosted" or "local"
 VERSION_MAX = 128                           # the server's limit for prompt_version and release
+RUN_LIMITS = {"question": 20000, "answer": 20000, "model_version": 128, "tools_version": 128,
+              "session_id": 256}                 # POST /runs (main.RunBody)
 # Commit (or deploy id) variables that hosts set at runtime, first match wins.
 RELEASE_VARS = ("RENDER_GIT_COMMIT", "VERCEL_GIT_COMMIT_SHA", "RAILWAY_GIT_COMMIT_SHA", "HEROKU_BUILD_COMMIT",
                 "HEROKU_SLUG_COMMIT", "NF_DEPLOYMENT_SHA", "KOYEB_GIT_SHA", "SOURCE_COMMIT", "GIT_REV",
@@ -334,6 +336,9 @@ def _send_run(payload):
         if meta["release"]:
             meta["repo_url"] = _repo_url(_cfg["mode"] == "local")
         payload = {**payload, **{k: v for k, v in meta.items() if v is not None}, "_kind": "run"}
+        for key, limit in RUN_LIMITS.items():         # the server's limits: a longer field would lose the run
+            if isinstance(payload.get(key), str):
+                payload[key] = payload[key][:limit]
         if payload.get("context") is not None:
             c = payload["context"]
             payload["context"] = (c if isinstance(c, str) else "\n\n".join(map(str, c)))[:CONTEXT_MAX]
@@ -755,7 +760,8 @@ def _notice(label, why, advice="so it is not tracked; call shiftlens.track(quest
 
 
 _runs._hooks.update(send=_send_run, notice=lambda label, why: _notice(label, why, advice=""),
-                    home=lambda: _config_file().parent)
+                    home=lambda: _config_file().parent,
+                    record=lambda kwargs, answer, t0, model=None, status="ok": _record(kwargs, answer, t0, model, status))
 
 
 def _is_raw(result):
@@ -970,9 +976,9 @@ def auto(prompt_version=None, mode=None, **init_kwargs):
                     _state["patched"].append(f"{lib}.{cls_name}" + ("" if method == "create" else f".{method}"))
                 except Exception:
                     continue
-    try:
-        from . import agents_sdk
-        _state["patched"].extend(agents_sdk.install())
-    except Exception:
-        pass
+    for integration in ("agents_sdk", "langchain_cb"):
+        try:
+            _state["patched"].extend(importlib.import_module(f".{integration}", __name__).install())
+        except Exception:
+            pass
     return list(_state["patched"])

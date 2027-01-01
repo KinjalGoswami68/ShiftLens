@@ -286,6 +286,14 @@ class Explicit(Base):
         self.assertEqual(self.wait(0), [])
         self.assertEqual(self.sl.stats()["runs_unfinished"], 1)
 
+    def test_long_fields_are_cut_to_the_server_limits(self):
+        with self.sl.run("q" * 30000, session_id="s" * 300, tools_version="t" * 200) as run:
+            run.tool("x" * 150, ok=True)
+            run.answer("a" * 30000)
+        p = self.wait(1)[0]
+        self.assertEqual([len(p[k]) for k in ("question", "answer", "session_id", "tools_version")], [20000, 20000, 256, 128])
+        self.assertEqual(len(p["steps"][0]["tool"]), 100)
+
     def test_start_run_and_end(self):
         run = self.sl.start_run("Q?")
         self.c.create(model="m", messages=[{"role": "user", "content": "Q?"}])

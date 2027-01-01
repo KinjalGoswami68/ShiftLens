@@ -101,6 +101,15 @@ with shiftlens.run(question) as run:          # optional, exact control
   by a guardrail is not recorded. With `trace_include_sensitive_data=False` a tool's ok is unknown
   unless it raised, and no argument hash is sent; with tracing off, the answer is still recorded
   without steps. Example with the SDK's own scripted model: `examples/fake_openai_agents.py`.
+- LangChain and LangGraph (`langchain-core`): `auto()` adds one callback handler to every
+  LangChain call through langchain-core's configure hook (nothing to pass; passing it in
+  `callbacks=` as well records once). Each top-level `invoke` / `ainvoke` / `stream` of a chain
+  or graph is one run: tools and retrievers are its steps (a tool that raised or returned an
+  error `ToolMessage` is failed, exactly), and the text of the documents a retriever returns is
+  sent as the run's context (used for a spot-check, never stored). A chat model called on its
+  own is recorded like a provider call: one answer, or one run for a tool loop you write by hand.
+  A graph waiting at an `interrupt()` has no answer yet and is not recorded. Example with
+  LangChain's fake chat model: `examples/fake_langgraph_agent.py`.
 
 Have logs from before? Build the baseline from them at once instead of waiting for traffic:
 

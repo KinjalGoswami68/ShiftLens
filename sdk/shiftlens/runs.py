@@ -43,7 +43,7 @@ _lock = threading.RLock()
 _by_key = {}              # (call id or "resp:<response id>", question) -> automatic Run
 _open = {}                # id(run) -> automatic Run, oldest first
 _last_sweep = [0.0]
-_hooks = {"send": None, "notice": None, "home": None}
+_hooks = {"send": None, "notice": None, "home": None, "record": None}
 counts = {"runs_sent": 0, "runs_unfinished": 0}
 
 

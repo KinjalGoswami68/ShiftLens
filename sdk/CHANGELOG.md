@@ -11,6 +11,9 @@
 - OpenAI Agents SDK: `auto()` records each `Runner.run` / `run_sync` / `run_streamed` as a run,
   with tool steps and handoffs from the SDK's official tracing processor, and does not count the
   same model calls again through the OpenAI adapter.
+- LangChain and LangGraph: `auto()` records each top-level chain or graph call as a run through a
+  callback handler (tools and retrievers as steps, retrieved document text as context).
+- A run's text fields are cut to the server's limits, so a very long answer cannot lose the run.
 
 ## 0.4.0
 

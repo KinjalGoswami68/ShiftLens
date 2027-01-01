@@ -1,6 +1,7 @@
-# C0: every night, install the newest openai, groq, anthropic and openai-agents libraries and run
-# the adapter tests against fake transports (tests/test_adapters_libs.py) and the Agents SDK's own
-# scripted model (tests/test_adapters_agents.py). No key, no network call to any AI
+# C0: every night, install the newest openai, groq, anthropic, openai-agents, langchain-core and
+# langgraph libraries and run the adapter tests against fake transports (tests/test_adapters_libs.py),
+# the Agents SDK's own scripted model (tests/test_adapters_agents.py) and LangChain's own fake chat
+# model (tests/test_adapters_langchain.py). No key, no network call to any AI
 # provider or to ShiftLens, no issue opened, nothing sent anywhere: when a library changes
 # something auto() depends on, this run fails and shows it in the Actions tab.
 name: adapters
@@ -14,6 +15,7 @@ on:
       - sdk/shiftlens/**
       - tests/test_adapters_libs.py
       - tests/test_adapters_agents.py
+      - tests/test_adapters_langchain.py
       - .github/workflows/adapters.yml
 
 permissions:
@@ -37,12 +39,12 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Install the newest client libraries
-        run: python -m pip install -q --upgrade openai groq anthropic openai-agents
+        run: python -m pip install -q --upgrade openai groq anthropic openai-agents langchain-core langgraph
       - name: Versions under test
         run: |
-          v=$(python -c "import openai, groq, anthropic, importlib.metadata as m; print(f'openai {openai.__version__}, groq {groq.__version__}, anthropic {anthropic.__version__}, openai-agents {m.version(\"openai-agents\")}')")
+          v=$(python -c "import openai, groq, anthropic, importlib.metadata as m; print(f'openai {openai.__version__}, groq {groq.__version__}, anthropic {anthropic.__version__}, openai-agents {m.version(\"openai-agents\")}, langchain-core {m.version(\"langchain-core\")}, langgraph {m.version(\"langgraph\")}')")
           echo "::notice title=adapter libraries (Python ${{ matrix.python }})::$v"
       - name: Adapter tests (fake transports only; a missing library or class fails here)
         env:
           SHIFTLENS_REQUIRE_LIBS: "1"
-        run: python -m unittest tests.test_adapters_libs tests.test_adapters_agents -v
+        run: python -m unittest tests.test_adapters_libs tests.test_adapters_agents tests.test_adapters_langchain -v
