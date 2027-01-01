@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot, hydrateRoot } from "react-dom/client";
 import "./home.css";
+import "./hub.css";
 import { Home } from "./Home";
 
 const root = document.getElementById("home")!;

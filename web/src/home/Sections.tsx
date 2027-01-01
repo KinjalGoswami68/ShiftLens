@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { Hub } from "./Hub";
 import { InstallBox } from "./InstallBox";
 import { LINKS } from "./links";
 
@@ -323,6 +324,7 @@ export function Below() {
     <>
       <Facts />
       <HowItWorks />
+      <Hub />
       <IncidentShot />
       <Scorecard />
       <YourData />
