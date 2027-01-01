@@ -26,7 +26,7 @@ try:
 except ImportError:
     agents = None
 
-PRIVATE = ("A1\"", "P9", "shipped", "stock service down", "Be brief", "secret-order-note")
+PRIVATE = ('"A1"', '"P9"', "shipped", "stock service down", "Be brief", "secret-order-note")
 
 
 def setUpModule():
