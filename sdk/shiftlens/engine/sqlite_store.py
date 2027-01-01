@@ -408,10 +408,22 @@ class SqliteStore:
                             for st in steps]
         return out
 
-    def list_runs(self, bot_id, limit=50):
-        rows = self.conn.execute(f"""SELECT {self._RUN_COLS} FROM runs r WHERE r.bot_id = ?
+    def list_runs(self, bot_id, limit=50, failed_only=False):
+        """Newest first, each with its question and whether its answer was flagged."""
+        where = " AND (r.failed_steps > 0 OR r.status != 'ok')" if failed_only else ""
+        rows = self.conn.execute(f"""SELECT {self._RUN_COLS}, o.prompt, o.is_anomaly, o.quality_flags
+                                     FROM runs r LEFT JOIN outputs o ON o.id = r.output_id
+                                     WHERE r.bot_id = ?{where}
                                      ORDER BY r.created_at DESC, r.id DESC LIMIT ?""", (int(bot_id), int(limit))).fetchall()
-        return [self._run(r) for r in rows]
+        out = []
+        for r in rows:
+            run = self._run(r)
+            run.update({"question": r[13], "flagged": bool(r[14]) or bool(json.loads(r[15]) if r[15] else [])})
+            out.append(run)
+        return out
+
+    def count_runs(self, bot_id):
+        return self.conn.execute("SELECT count(*) FROM runs WHERE bot_id = ?", (int(bot_id),)).fetchone()[0]
 
     def get_run(self, bot_id, run_id):
         """One run with its steps, question and final answer; None if not this bot's."""

@@ -10,6 +10,8 @@ problem ends with what to do next.
   shiftlens local demo [--print]             see an alert in about a minute, on a throwaway bot
   shiftlens incidents [BOT]                  list incidents
   shiftlens incident N [BOT]                 one incident in full
+  shiftlens runs [BOT]                       list agent runs (a question, its tool steps, the answer)
+  shiftlens run N [BOT]                      one run in full
 
 BOT is the name your app uses (shiftlens.auto(mode="local", name=...)); it can be left out when
 there is only one bot on this computer.
@@ -583,6 +585,98 @@ def cmd_incident(args):
     L.store.close()
 
 
+def seconds(ms):
+    if ms is None:
+        return "-"
+    return f"{ms} ms" if ms < 1000 else f"{ms / 1000:.1f} s"
+
+
+def _run_mark(run):
+    """What stands out in a run, in a few words."""
+    marks = []
+    if run["status"] != "ok":
+        marks.append(run["status"].upper())
+    if run["failed_steps"]:
+        marks.append(f"{run['failed_steps']} failed")
+    if run["max_repeat"] >= 3:
+        marks.append(f"same call x{run['max_repeat']}")
+    if run.get("flagged"):
+        marks.append("answer flagged")
+    return ", ".join(marks)
+
+
+def cmd_runs(args):
+    name = pick(args.bot)
+    L = open_bot(name)
+    try:
+        runs = L.store.list_runs(L.bot_id, limit=args.last, failed_only=args.failed)
+        if not runs:
+            out(f'No {"failed " if args.failed else ""}agent runs for "{name}" yet. A run is recorded when your app\'s '
+                "model asks for a tool (or inside shiftlens.run(...)); plain answers are listed by shiftlens local status.")
+            return
+        total = L.store.count_runs(L.bot_id)
+        out(f'Agent runs for "{name}" (newest first, times in this computer\'s time zone):')
+        out()
+        for r in runs:
+            mark = _run_mark(r)
+            tools = ", ".join(r["tools"][:4]) + (", ..." if len(r["tools"]) > 4 else "")
+            out(f"  #{r['id']:<5} {when(r['created_at']):<16} {n_of(r['steps_count'], 'step'):<9} "
+                f"{n_of(r['model_calls'], 'model call'):<14} {seconds(r['duration_ms']):<8} {mark or 'ok'}")
+            out(f"         {(r.get('question') or '-')[:90]}" + (f"   [{tools}]" if tools else ""))
+        if not args.failed and total > len(runs):
+            out(f"\n  ...and {total - len(runs)} older. Show more with --last {total}.")
+        out()
+        out(f"Details: shiftlens run {runs[0]['id']}" + (f' "{name}"' if len(bots()) > 1 else ""))
+    finally:
+        L.store.close()
+
+
+def cmd_run_detail(args):
+    name = pick(args.bot)
+    L = open_bot(name)
+    try:
+        r = L.store.get_run(L.bot_id, args.number)
+        if not r:
+            raise Stop(f'There is no run #{args.number} for "{name}". See them with: shiftlens runs')
+        out(f'Run #{r["id"]} for "{name}", {when(r["created_at"])}')
+        out()
+        out(f"Question: {r.get('question') or '-'}")
+        answer = r.get("answer") or ""
+        out(f"Answer:   {answer[:600] if answer else '(none)'}" + (" ..." if len(answer) > 600 else ""))
+        out()
+        facts = [f"status {r['status']}", n_of(r["model_calls"], "model call"), seconds(r["duration_ms"])]
+        for label, key in (("prompt", "prompt_version"), ("model", "model_version"), ("tools", "tools_version")):
+            if r.get(key):
+                facts.append(f"{label} {r[key]}")
+        out("  " + ", ".join(facts))
+        checks = []
+        if r.get("flagged"):
+            checks.append("the answer was flagged as unusual"
+                          + (f" (distance {r['distance']})" if r.get("distance") is not None else ""))
+        if r.get("quality_flags"):
+            checks.append("quality: " + ", ".join(r["quality_flags"]))
+        out("  Answer check: " + ("; ".join(checks) if checks else "not flagged"))
+        out()
+        if not r["steps"]:
+            out("Steps: none")
+        else:
+            out("Steps:")
+            seen = {}
+            for i, st in enumerate(r["steps"], 1):
+                ok = {True: "ok", False: "FAILED", None: "unknown"}[st["ok"]]
+                again = ""
+                key = (st["tool"], st.get("args_hash"))
+                if st.get("args_hash") and key in seen:
+                    again = f"same call as step {seen[key]}"
+                seen.setdefault(key, i)
+                out(f"  {i:>3}. {st['tool'][:40]:<40} {ok:<8} {seconds(st['ms']):>8}  {st['status_source']:<8} {again}".rstrip())
+            out()
+            out("  exact: your code or the framework said so; guessed: worked out from the tool's result.")
+            out("  Tool arguments and results are never recorded; \"same call\" compares a keyed hash of the arguments.")
+    finally:
+        L.store.close()
+
+
 def cmd_init(args):
     from . import init_cmd
     try:
@@ -627,6 +721,13 @@ def parser():
     one = sub.add_parser("incident", help="one incident in full")
     one.add_argument("number", type=int)
     one.add_argument("bot", nargs="?")
+    rs = sub.add_parser("runs", help="list a bot's agent runs")
+    rs.add_argument("bot", nargs="?")
+    rs.add_argument("--last", type=int, default=20)
+    rs.add_argument("--failed", action="store_true", help="only runs with a failed step or an error")
+    rn = sub.add_parser("run", help="one agent run in full")
+    rn.add_argument("number", type=int)
+    rn.add_argument("bot", nargs="?")
     return p
 
 
@@ -647,7 +748,8 @@ def main(argv=None):
         args.bot = None
     commands = {("local", "setup"): cmd_setup, ("local", "status"): cmd_status, ("local", "alerts"): cmd_alerts,
                 ("local", "run"): cmd_run, ("local", "demo"): cmd_demo, ("incidents", None): cmd_incidents,
-                ("incident", None): cmd_incident, ("init", None): cmd_init}
+                ("incident", None): cmd_incident, ("init", None): cmd_init,
+                ("runs", None): cmd_runs, ("run", None): cmd_run_detail}
     fn = commands.get((args.cmd, getattr(args, "local_cmd", None)))
     if fn is None:
         p.print_help()

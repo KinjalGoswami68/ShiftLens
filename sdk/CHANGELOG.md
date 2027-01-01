@@ -16,6 +16,7 @@
 - A run's text fields are cut to the server's limits, so a very long answer cannot lose the run.
 - `shiftlens init [PATH]`: finds the AI libraries a project uses, prints the lines to add, and
   offers to add them (diff shown, asked per file), to connect alerts and to run the demo.
+- `shiftlens runs` and `shiftlens run N`: a local bot's agent runs in the terminal.
 
 ## 0.4.0
 

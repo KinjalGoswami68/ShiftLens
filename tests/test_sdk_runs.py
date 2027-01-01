@@ -375,6 +375,54 @@ class LocalMode(unittest.TestCase):
         self.assertEqual(L.store.list_runs(L.bot_id)[0]["model_calls"], 0)
         L.store.close()
 
+    def _bot_with_runs(self):
+        from test_local_mode import Clock, fake_embed
+        from shiftlens import local
+        L = local.Local("agent bot", embed=fake_embed, clock=Clock(), log=lambda *a: None)
+        step = {"tool": "lookup_order", "ok": True, "ms": 120, "status_source": "guessed", "args_hash": "h1"}
+        L.put({"_kind": "run", "question": "Where is order A1?", "answer": "It ships tomorrow.", "status": "ok",
+               "request_id": "r1", "model_calls": 2, "duration_ms": 900, "steps": [step]})
+        L.put({"_kind": "run", "question": "Is the Pixel 9 in stock?", "answer": "I can't check right now.",
+               "status": "ok", "request_id": "r2", "model_calls": 4, "duration_ms": 2500,
+               "steps": [{**step, "tool": "check_stock", "ok": False, "status_source": "exact"}] * 3})
+        L.try_lock()
+        L.process_pending()
+        L.release()
+        L.store.close()
+
+    def cli(self, *argv):
+        from shiftlens import cli
+        lines = []
+        with mock.patch.object(cli, "out", lambda t="": lines.append(str(t))):
+            code = cli.main(list(argv))
+        return code, "\n".join(lines)
+
+    def test_shiftlens_runs_and_run(self):
+        self._bot_with_runs()
+        code, text = self.cli("runs")
+        self.assertEqual(code, 0)
+        self.assertLess(text.index("Is the Pixel 9 in stock?"), text.index("Where is order A1?"))   # newest first
+        self.assertIn("3 failed, same call x3", text)
+        self.assertIn("[check_stock]", text)
+        code, text = self.cli("runs", "--failed")
+        self.assertNotIn("Where is order A1?", text)
+        code, text = self.cli("run", "2")
+        self.assertEqual(code, 0)
+        self.assertIn("Question: Is the Pixel 9 in stock?", text)
+        self.assertIn("4 model calls, 2.5 s", text)
+        self.assertIn("same call as step 1", text)
+        self.assertRegex(text, r"1\. check_stock\s+FAILED\s+120 ms  exact")
+        self.assertTrue(all(ord(c) < 128 for c in text.replace("\u2019", "")))     # plain ASCII for any console
+
+    def test_shiftlens_run_unknown_and_no_runs(self):
+        from test_local_mode import Clock, fake_embed
+        from shiftlens import local
+        L = local.Local("agent bot", embed=fake_embed, clock=Clock(), log=lambda *a: None)
+        L.store.close()
+        self.assertIn("No agent runs", self.cli("runs")[1])
+        with mock.patch("sys.stderr"):
+            self.assertEqual(self.cli("run", "7")[0], 1)
+
     def test_upgrading_a_file_backs_it_up_first(self):
         from shiftlens.engine import sqlite_store
         path = os.path.join(self.home, "old.sqlite")

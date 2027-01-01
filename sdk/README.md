@@ -100,6 +100,8 @@ with shiftlens.run(question) as run:          # optional, exact control
   read to the end leaves its run open; an app that reuses call ids and asks the same question
   twice at the same moment can have both runs joined. `shiftlens.run(...)` is exact in all three.
 - Example with a fake model: `examples/fake_agent_run.py`.
+- See them: `shiftlens runs` lists a local bot's runs (newest first, with failed steps, repeated
+  calls and flagged answers marked) and `shiftlens run N` shows one run step by step.
 - OpenAI Agents SDK (`openai-agents`): `auto()` adds a tracing processor with
   `add_trace_processor` (yours stay as they are), so every `Runner.run`, `run_sync` and
   `run_streamed` is one run: function tools and handoffs are its steps (a tool that raised is
