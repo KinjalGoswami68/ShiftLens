@@ -1,0 +1,78 @@
+# After a release: install the published SDK from PyPI on a clean runner (never from this
+# repository's sdk/ folder), run both fake-model examples in local mode and `shiftlens local status`.
+# Runs by itself when publish-sdk finishes successfully, or by hand with a version. No keys, no
+# real model calls (the examples use a fake transport); sends nothing anywhere, opens no issue.
+
+name: sdk-fresh-install
+
+on:
+  workflow_run:
+    workflows: [publish-sdk]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "SDK version on PyPI, e.g. 0.4.0"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  fresh-install:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.12"]
+    steps:
+      - name: Which version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          RUN_TAG: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then v="$INPUT_VERSION"
+          else v="${RUN_TAG#sdk-v}"; fi
+          echo "$v" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::not a version: $v"; exit 1; }
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v7
+        with:
+          ref: sdk-v${{ env.VERSION }}
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+
+      # Only the two example scripts are taken from the repository, copied out of it so that
+      # nothing can import the repository's own sdk/ folder.
+      - name: Copy the examples out of the checkout
+        run: mkdir -p /tmp/ex && cp examples/fake_responses_bot.py examples/fake_anthropic_bot.py /tmp/ex/
+
+      - name: Install from PyPI in a clean environment (waits up to 10 min for the release to appear)
+        run: |
+          python -m venv /tmp/clean
+          for i in $(seq 1 10); do
+            /tmp/clean/bin/pip install --no-cache-dir "shiftlens[local]==${VERSION}" openai anthropic && break
+            echo "not on PyPI yet, try $i"; sleep 60
+          done
+          /tmp/clean/bin/python -c "import shiftlens, sys; print('shiftlens', shiftlens.__version__, 'from', shiftlens.__file__); sys.exit(shiftlens.__version__ != '${VERSION}' or 'site-packages' not in shiftlens.__file__)"
+          /tmp/clean/bin/pip show shiftlens openai anthropic | grep -E '^(Name|Version):' | paste - - | tee /tmp/versions.txt
+          echo "::notice title=Installed (Python ${{ matrix.python }})::$(tr '\n' ';' < /tmp/versions.txt)"
+
+      - name: Both fake examples, then shiftlens local status
+        working-directory: /tmp/ex
+        env:
+          SHIFTLENS_HOME: /tmp/slhome
+        run: |
+          set -o pipefail
+          /tmp/clean/bin/python fake_responses_bot.py | tail -3
+          /tmp/clean/bin/python fake_anthropic_bot.py | tail -3
+          for bot in "Fake Responses bot" "Fake Anthropic bot"; do
+            out=$(/tmp/clean/bin/shiftlens local status "$bot")
+            echo "$out"
+            echo "$out" | grep -q "$bot" || { echo "::error::status does not show $bot"; exit 1; }
+            echo "::notice title=shiftlens local status ($bot, Python ${{ matrix.python }})::$(echo "$out" | head -8 | tr '\n' ' ')"
+          done
