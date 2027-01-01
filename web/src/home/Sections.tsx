@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { Hub } from "./Hub";
 import { InstallBox } from "./InstallBox";
 import { LINKS } from "./links";
 
@@ -231,7 +232,7 @@ function YourData() {
 /* ---- 6. FAQ ---- */
 const FAQ: { q: string; a: ReactNode }[] = [
   { q: "What do I add to my bot?",
-    a: <>Two lines: <code className="font-mono text-[.92em]">import shiftlens</code> and <code className="font-mono text-[.92em]">shiftlens.auto(prompt_version="v1")</code>. That covers OpenAI and Groq chat calls, and sends the model name as <code className="font-mono text-[.92em]">model_version</code> by itself. When you change the prompt, change <code className="font-mono text-[.92em]">prompt_version</code> too (for example to <code className="font-mono text-[.92em]">"v2"</code>), so it can tell you a prompt change is the likely cause. For anything else, call <code className="font-mono text-[.92em]">shiftlens.track(question, answer)</code> or send one HTTP request.</> },
+    a: <>Two lines: <code className="font-mono text-[.92em]">import shiftlens</code> and <code className="font-mono text-[.92em]">shiftlens.auto(prompt_version="v1")</code>. That covers OpenAI (chat completions and the Responses API), Anthropic and Groq calls, streaming included, and sends the model name as <code className="font-mono text-[.92em]">model_version</code> by itself. When you change the prompt, change <code className="font-mono text-[.92em]">prompt_version</code> too (for example to <code className="font-mono text-[.92em]">"v2"</code>), so it can tell you a prompt change is the likely cause. For anything else, call <code className="font-mono text-[.92em]">shiftlens.track(question, answer)</code> or send one HTTP request.</> },
   { q: "How long before it works?",
     a: <>Checks for empty answers, refusals, error text, repeated or garbled text and off-topic answers run from the first answer. Change detection needs at least 30 answers sent over at least 2 hours, and longer if your bot's answers vary a lot. You can import old answers to skip the wait.</> },
   { q: "Does it detect hallucinations?",
@@ -323,6 +324,7 @@ export function Below() {
     <>
       <Facts />
       <HowItWorks />
+      <Hub />
       <IncidentShot />
       <Scorecard />
       <YourData />

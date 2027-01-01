@@ -1,0 +1,88 @@
+# Lighthouse (mobile) on a branch's Cloudflare Pages preview, before it reaches main: the same
+# gate as pages.yml (landing performance >= 85, accessibility >= 95 on every page, median of 3).
+# Cloudflare builds every pushed branch at https://<branch>.shiftlens.pages.dev/ on its own; this
+# waits until that address serves the pushed commit (<meta name="build">). Free runners (public
+# repo); deploys nothing, opens no issue, sends nothing. The GitHub Pages backup is built from
+# main only, so pages.yml checks it after the merge.
+
+name: lighthouse-preview
+
+on:
+  push:
+    branches-ignore: [main]
+    paths: ["web/**", ".github/workflows/lighthouse-preview.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lighthouse-preview-${{ github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  lighthouse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Install Lighthouse (pinned, as in pages.yml)
+        run: npm install -g lighthouse@12.8.2
+
+      # Cloudflare's branch alias: lower case, anything outside a-z 0-9 becomes "-", at most 28 characters.
+      - name: Wait for the preview to serve this commit
+        run: |
+          alias=$(echo "$GITHUB_REF_NAME" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/-/g' | cut -c1-28 | sed 's/-*$//')
+          site="https://${alias}.shiftlens.pages.dev/"
+          echo "SITE=$site" >> "$GITHUB_ENV"
+          served=""
+          for i in $(seq 1 90); do
+            served=$(curl -s "${site}?v=$i" | grep -oE '<meta name="build" content="[0-9a-f]+"' | grep -oE '[0-9a-f]{40}' || true)
+            [ "$served" = "$GITHUB_SHA" ] && break
+            sleep 10
+          done
+          if [ "$served" = "$GITHUB_SHA" ]; then echo "$site serves ${GITHUB_SHA:0:7}"
+          else echo "::error::$site serves '${served:0:7}', not ${GITHUB_SHA:0:7}, after 15 min"; exit 1; fi
+
+      - name: Lighthouse, mobile, 3 runs per page
+        run: |
+          fail=0
+          host=$(echo "$SITE" | cut -d/ -f3)
+          for page in "" "app/demo/" "app/"; do
+            rm -f lh-*.json
+            for i in 1 2 3; do
+              lighthouse "${SITE}${page}" --form-factor=mobile --quiet --output=json --output-path="lh-$i.json" \
+                --only-categories=performance,accessibility,best-practices,seo \
+                --chrome-flags="--headless=new --no-sandbox" || true
+            done
+            line=$(python3 - <<'EOF'
+          import json, statistics, sys
+          runs, failed = [], {}
+          for i in (1, 2, 3):
+              try:
+                  d = json.load(open(f"lh-{i}.json", encoding="utf-8"))
+                  c, a = d["categories"], d["audits"]
+                  runs.append({k: round((v["score"] or 0) * 100) for k, v in c.items()} | {"tbt": round(a["total-blocking-time"]["numericValue"])})
+                  for ref in c["accessibility"]["auditRefs"]:
+                      au = a[ref["id"]]
+                      if ref["weight"] and au["score"] is not None and au["score"] < 1:
+                          failed[ref["id"]] = au["title"]
+              except Exception:
+                  pass
+          if not runs:
+              print("ERROR no-runs -"); sys.exit()
+          med = {k: int(statistics.median(r[k] for r in runs)) for k in runs[0]}
+          print(f"{med['performance']} {med['accessibility']} {med['best-practices']} {med['seo']} {med['tbt']} {len(runs)} {','.join(sorted(failed)) or '-'}")
+          EOF
+            )
+            read -r perf a11y bp seo tbt n a11y_failed <<< "$line"
+            name="${host}/${page}"
+            echo "::notice title=Lighthouse ${name}::performance ${perf}, accessibility ${a11y}, best practices ${bp}, SEO ${seo}, TBT ${tbt} ms (median of ${n}); accessibility checks not passed: ${a11y_failed}"
+            if [ "$perf" = "ERROR" ]; then echo "::error::Lighthouse failed on ${name}"; fail=1; continue; fi
+            if [ "$a11y" -lt 95 ]; then echo "::error::${name}: accessibility ${a11y} < 95"; fail=1; fi
+            if [ -z "$page" ] && [ "$perf" -lt 85 ]; then echo "::error::${host} landing: performance ${perf} < 85"; fail=1; fi
+          done
+          exit $fail
