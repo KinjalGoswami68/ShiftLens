@@ -192,8 +192,16 @@ def _make_handler(base):
 
         # -- bookkeeping --
         def _rec_for(self, run_id, parent_run_id):
+            """The top-level call this one belongs to. A call with no parent belongs to the LangChain
+            run active in this context: on Python 3.10, LangChain cannot hand its callbacks to an
+            async child that was not given `config`, so the child arrives without a parent."""
             with self._lock:
-                root = self._root.get(parent_run_id) if parent_run_id is not None else None
+                if parent_run_id is not None:
+                    root = self._root.get(parent_run_id)
+                else:
+                    current = _runs.current()
+                    root = next((r for r, rec in self._recs.items() if rec.run is current), None) \
+                        if current is not None and getattr(current, "_lc", False) else None
                 rec = self._recs.get(root) if root is not None else None
                 if rec is not None:
                     self._root[run_id] = root
@@ -314,7 +322,8 @@ def _make_handler(base):
 
         def _model_start(self, serialized, run_id, parent_run_id, kwargs, messages):
             model = _model_name(serialized, kwargs)
-            if parent_run_id is None:
+            rec = self._rec_for(run_id, parent_run_id)
+            if rec is None and parent_run_id is None:
                 # a chat model called on its own: the same path as a provider call (runs.py groups
                 # a tool loop into one run by its tool call ids), and the provider adapter stands aside
                 chat = {"messages": to_chat(messages)}
@@ -327,7 +336,6 @@ def _make_handler(base):
                 with self._lock:
                     self._bare[run_id] = (run, chat, prompt, t0, token, model)
                 return
-            rec = self._rec_for(run_id, parent_run_id)
             if rec is None:
                 return
             with _runs._lock:

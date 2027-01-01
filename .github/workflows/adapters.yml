@@ -47,4 +47,17 @@ jobs:
       - name: Adapter tests (fake transports only; a missing library or class fails here)
         env:
           SHIFTLENS_REQUIRE_LIBS: "1"
-        run: python -m unittest tests.test_adapters_libs tests.test_adapters_agents tests.test_adapters_langchain -v
+        run: |
+          set -o pipefail
+          python -m unittest tests.test_adapters_libs tests.test_adapters_agents tests.test_adapters_langchain -v 2>&1 | tee adapter-tests.txt
+      - name: Name the failing tests (annotations are public; the log needs sign-in)
+        if: failure()
+        run: |
+          python - <<'PY'
+          import re
+          text = open("adapter-tests.txt", encoding="utf-8", errors="replace").read()
+          for block in re.findall(r"^(?:FAIL|ERROR): .*?(?=^-{20,}$|^={20,}$)", text, re.M | re.S):
+              lines = [ln for ln in block.strip().splitlines() if ln.strip()]
+              title, last = lines[0], lines[-1]
+              print(f"::error title={title[:120]}::{last[:400]}")
+          PY
