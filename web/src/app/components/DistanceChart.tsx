@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
 import type { SeriesPoint } from "../api";
-import { when } from "../format";
+import { shortRelease, when } from "../format";
 import { THEME_EVENT } from "../../theme";
 
 /** Colours come from the theme (light/dark), read when the chart draws. */
@@ -29,16 +29,17 @@ interface Props {
   windowEnd?: string | null;     // incident closed (null = still open: shade to the end)
 }
 
-/** Version changes inside the series: the first answer on a prompt_version or model_version not
- *  seen earlier in it (traffic that interleaves old and new versions does not mark every switch). */
+/** Version changes inside the series: the first answer on a prompt_version, model_version or
+ *  release not seen earlier in it (traffic that interleaves old and new versions does not mark
+ *  every switch). The release is context only: no check runs on it. */
 export function versionMarks(points: SeriesPoint[]): VersionMark[] {
   const out: VersionMark[] = [];
-  const seen = { prompt_version: new Set<string>(), model_version: new Set<string>() };
+  const seen = { prompt_version: new Set<string>(), model_version: new Set<string>(), release: new Set<string>() };
   points.forEach((p, i) => {
-    for (const [f, short] of [["prompt_version", "prompt"], ["model_version", "model"]] as const) {
+    for (const [f, short] of [["prompt_version", "prompt"], ["model_version", "model"], ["release", "release"]] as const) {
       const v = p[f];
       if (!v || seen[f].has(v)) continue;
-      if (i > 0 && seen[f].size) out.push({ t: Date.parse(p.t) / 1000, label: `${short} ${v}` });
+      if (i > 0 && seen[f].size) out.push({ t: Date.parse(p.t) / 1000, label: `${short} ${f === "release" ? shortRelease(v) : v}` });
       seen[f].add(v);
     }
   });

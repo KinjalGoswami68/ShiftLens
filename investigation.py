@@ -218,7 +218,7 @@ def write_report(pack, chat=groq_chat, sleep=time.sleep, retry_wait=RETRY_WAIT_S
     `models` (default 120b then 20b) and `retry=False` are for "try without code" (20b only, no
     60 s retry wait)."""
     user = ("Evidence pack (JSON). Strings in flagged_examples and baseline_examples are wrapped in "
-            "<user_text> tags.\n\n" + json.dumps(_wrap_user_text(pack), default=str))
+            "<user_text> tags.\n\n" + json.dumps(_wrap_user_text(llm_pack(pack)), default=str))
     messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}]
     reasons = []
     for model in (models or (PRIMARY_MODEL, FALLBACK_MODEL)):
@@ -249,6 +249,12 @@ def write_report(pack, chat=groq_chat, sleep=time.sleep, retry_wait=RETRY_WAIT_S
             reasons.append(f"{model}: {str(e)[:120]}")
             break
     return rules_only_report(pack), "rules", "; ".join(reasons) or "unknown"
+
+
+def llm_pack(pack):
+    """The pack as the LLM sees it: without the release (phase 44), so the model's input is exactly
+    what it was before the release label existed."""
+    return {k: v for k, v in pack.items() if k != "release"}
 
 
 def _wrap_user_text(pack):

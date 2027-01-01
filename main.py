@@ -396,6 +396,10 @@ class OutputData(BaseModel):
                                           description="Stored only as a hash.")
     context       : Optional[str] = Field(None, max_length=20000,
                                           description="Documents the answer should be grounded in. Used for a spot-check, never stored or logged.")
+    release       : Optional[str] = Field(None, max_length=128,
+                                          description="Deployed commit or deploy id (the SDK reads it from the host). Shown as context; no check runs on it.")
+    repo_url      : Optional[str] = Field(None, max_length=300,
+                                          description="https address of the repository, to link the release to its commit. The SDK sends it only when SHIFTLENS_REPO_URL is set.")
 
 
 @app.get("/")
@@ -767,6 +771,8 @@ class RunBody(BaseModel):
     tools_version : Optional[str] = Field(None, max_length=128)
     session_id    : Optional[str] = Field(None, max_length=256)
     context       : Optional[str] = Field(None, max_length=20000)
+    release       : Optional[str] = Field(None, max_length=128)
+    repo_url      : Optional[str] = Field(None, max_length=300)
 
 
 def run_summary(steps):
@@ -798,7 +804,7 @@ def post_run(data: RunBody, x_api_key: Optional[str] = Header(None)):
     answer = OutputData(prompt=data.question, response=data.answer, request_id=rid,
                         prompt_version=data.prompt_version, model_version=data.model_version,
                         status=data.status, latency_ms=data.duration_ms, session_id=data.session_id,
-                        context=data.context)
+                        context=data.context, release=data.release, repo_url=data.repo_url)
 
     def store(conn, output_id):
         run_id = save_run(conn, company["id"], output_id, run)
@@ -834,7 +840,7 @@ def run_detail(run_id: int, x_api_key: Optional[str] = Header(None)):
 def _meta(data, company_id):
     """The request's optional metadata, cleaned (shiftlens.engine.pipeline.make_meta)."""
     return engine.make_meta(company_id, data.request_id, data.prompt_version, data.model_version,
-                            data.status, data.latency_ms, data.session_id)
+                            data.status, data.latency_ms, data.session_id, data.release, data.repo_url)
 
 
 # ---------------------------------------------------------------------------
@@ -1103,7 +1109,8 @@ def _incident_detail_for(company, incident_id):
             "investigation_id": inv["id"], "cause": inv["cause"], "confidence": inv["confidence"],
             "written_by": inv["written_by"], "fallback_reason": inv["fallback_reason"],
             "report": stored.get("report"), "slack_text": stored.get("slack_text"),
-            "labels": ask_agent.evidence_labels(pack.get("evidence", []))},       # chips: "length 1.5×", not "S1"
+            "labels": ask_agent.evidence_labels(pack.get("evidence", [])),        # chips: "length 1.5×", not "S1"
+            "release": pack.get("release")},                                      # phase 44: context only
         "evidence": {"flagged_examples": pack.get("flagged_examples", []),
                      "baseline_examples": pack.get("baseline_examples", []),
                      "items": pack.get("evidence", [])},

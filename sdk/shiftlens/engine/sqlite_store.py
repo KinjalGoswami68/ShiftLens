@@ -33,9 +33,10 @@ VERSION_FIELDS = ("prompt_version", "model_version")
 _INC_COLS = ("id", "company_id", "status", "severity", "opened_at", "last_signal_at", "closed_at",
              "flapping", "reopen_count", "signal_count", "reasons", "slack_messages")
 _WINDOW_KEYS = ["id", "request_id", "ts", "prompt", "response", "is_anomaly", "similarity", "status",
-                "prompt_version", "model_version", "latency_ms", "prompt_embedding", "response_embedding"]
+                "prompt_version", "model_version", "latency_ms", "prompt_embedding", "response_embedding",
+                "release_label", "repo_url"]
 _WINDOW_COLS = ("id, request_id, ts, prompt, response, is_anomaly, similarity, status, prompt_version, "
-                "model_version, latency_ms, prompt_embedding, response_embedding")
+                "model_version, latency_ms, prompt_embedding, response_embedding, release_label, repo_url")
 NOT_FAILED = ("trim(coalesce(response, '')) <> '' AND lower(coalesce(status, '')) NOT IN "
               "('error', 'timeout', 'failed', 'failure')")
 
@@ -143,6 +144,10 @@ LOCAL_MIGRATIONS = [
                sent_to          TEXT,                  -- slack | discord | webhook | stderr
                given_up_at      TEXT)""",
         "CREATE INDEX outbox_waiting_idx ON outbox (sent_at, given_up_at, due_at)",
+    ]),
+    (4, "release label: the deployed commit or deploy id of each answer, and the repository address", [
+        "ALTER TABLE outputs ADD COLUMN release_label TEXT",
+        "ALTER TABLE outputs ADD COLUMN repo_url TEXT",
     ]),
 ]
 
@@ -325,8 +330,9 @@ class SqliteStore:
         cur = self.conn.execute("""
             INSERT INTO outputs (bot_id, ts, prompt, response, quality_score, is_anomaly, similarity,
                                  prompt_embedding, response_embedding, request_id, prompt_version, model_version,
-                                 status, latency_ms, session_hash, is_nonanswer, qa_relevance, quality_flags, source)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                 status, latency_ms, session_hash, is_nonanswer, qa_relevance, quality_flags, source,
+                                 release_label, repo_url)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (bot_id, request_id) WHERE request_id IS NOT NULL DO NOTHING""",
             (int(bot_id), iso(ts) if isinstance(ts, datetime) else (ts or iso(self._now())), str(prompt), str(response),
              float(quality_score) if quality_score is not None else None, int(is_anomaly),
@@ -335,7 +341,7 @@ class SqliteStore:
              meta.get("prompt_version"), meta.get("model_version"), meta.get("status"), meta.get("latency_ms"),
              meta.get("session_hash"), None if meta.get("is_nonanswer") is None else int(bool(meta["is_nonanswer"])),
              meta.get("qa_relevance"), None if meta.get("quality_flags") is None else json.dumps(list(meta["quality_flags"])),
-             meta.get("source") or "live"))
+             meta.get("source") or "live", meta.get("release"), meta.get("repo_url")))
         return cur.lastrowid if cur.rowcount == 1 else None
 
     def save_alert(self, bot_id, alert_type, message):

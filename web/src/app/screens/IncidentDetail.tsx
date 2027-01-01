@@ -1,6 +1,6 @@
 import { lazy, Suspense } from "react";
-import { paths, useApi, type Example, type IncidentDetail as Detail, type Note } from "../api";
-import { duration, exact, noTimes, num, when, words } from "../format";
+import { paths, useApi, type Example, type IncidentDetail as Detail, type Note, type ReleaseContext } from "../api";
+import { duration, exact, noTimes, num, shortRelease, when, words } from "../format";
 import { href } from "../router";
 import { Card, Load, SevBadge, Skeleton, StatusBadge } from "../components/ui";
 import AskPanel from "../components/AskPanel";
@@ -22,6 +22,31 @@ export function Rid({ id, hot }: { id: string; hot?: boolean }) {
   return onPage
     ? <button type="button" className={`${cls} cursor-pointer hover:border-text`} onClick={() => focusAnswer(id)} aria-label={`Show answer ${id}`}>{id}</button>
     : <span className={cls}>{id}</span>;
+}
+
+/** Phase 44: the release (deployed commit or deploy id) as context; no check runs on it. */
+export function releaseSentence(rel: ReleaseContext): string {
+  const n = rel.answers_before_start ?? 0, w = rel.answers_with_release ?? 0;
+  let s = "";
+  if (rel.release && rel.changed === "before") {
+    s = `The incident started ${n} ${n === 1 ? "answer" : "answers"} after release ${shortRelease(rel.release)}`
+      + (rel.previous ? ` (before it: ${shortRelease(rel.previous)}).` : ".");
+    if (rel.check_deploy) s += " No prompt_version or model_version change was seen, so check this deploy first.";
+  } else if (rel.release) {
+    s = `Release ${shortRelease(rel.release)}: no release change in the ${w} ${w === 1 ? "answer" : "answers"} before the incident that carry one.`;
+  }
+  if (rel.later) s += `${s ? " " : ""}The release changed to ${shortRelease(rel.later)} after the incident started.`;
+  return s;
+}
+
+function ReleaseLine({ rel }: { rel: ReleaseContext }) {
+  const s = releaseSentence(rel);
+  if (!s) return null;
+  return (
+    <p className="mt-3 mb-0 text-muted"><span className="text-text">Release:</span> {s}
+      {rel.link && <> <a href={rel.link} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2 hover:text-text">View the commit</a></>}
+    </p>
+  );
 }
 
 export function NoteCard({ note }: { note: Note | null }) {
@@ -50,6 +75,7 @@ export function NoteCard({ note }: { note: Note | null }) {
         </ul>
       )}
       {r.suggested_check && <p className="mt-3 mb-0 text-muted"><span className="text-text">Check:</span> {noTimes(r.suggested_check)}</p>}
+      {note.release && <ReleaseLine rel={note.release} />}
       {r.example_ids.length > 0 && (
         <p className="mt-3 mb-0 text-sm text-muted">Example requests: <span className="inline-flex flex-wrap gap-1 align-middle">{r.example_ids.map(id => <Rid key={id} id={id} hot />)}</span></p>
       )}

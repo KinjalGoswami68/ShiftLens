@@ -603,6 +603,11 @@ MIGRATIONS = [
              END IF;
            END $mig$""",
     ]),
+    # Reversible: scripts/migration_13_down.py drops both columns (back up first).
+    (13, "phase 44: release label (deployed commit or deploy id) and repository address per answer, context only", [
+        "ALTER TABLE outputs ADD COLUMN IF NOT EXISTS release_label TEXT",
+        "ALTER TABLE outputs ADD COLUMN IF NOT EXISTS repo_url TEXT",
+    ]),
 ]
 
 
@@ -1093,8 +1098,8 @@ def save_output(conn, company_id, prompt, response,
          is_anomaly, similarity,
          prompt_embedding, response_embedding,
          request_id, prompt_version, model_version, status, latency_ms, session_hash, is_nonanswer,
-         qa_relevance, quality_flags, source, "timestamp")
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, coalesce(%s, now()))
+         qa_relevance, quality_flags, source, "timestamp", release_label, repo_url)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, coalesce(%s, now()), %s, %s)
         ON CONFLICT (company_id, request_id) WHERE request_id IS NOT NULL DO NOTHING
         RETURNING id
     """, (
@@ -1117,6 +1122,8 @@ def save_output(conn, company_id, prompt, response,
         meta.get("quality_flags"),
         meta.get("source") or "live",
         meta.get("timestamp"),        # history import only; live answers get the database's now()
+        meta.get("release"),
+        meta.get("repo_url"),
     ))
 
     row = cursor.fetchone()
@@ -1388,12 +1395,14 @@ def change_point(rows):
 
 
 _WINDOW_COLS = """id, request_id, "timestamp", prompt, response, is_anomaly, similarity, status,
-                  prompt_version, model_version, latency_ms, prompt_embedding, response_embedding"""
+                  prompt_version, model_version, latency_ms, prompt_embedding, response_embedding,
+                  release_label, repo_url"""
 
 
 def _window_rows(cursor):
     keys = ["id", "request_id", "ts", "prompt", "response", "is_anomaly", "similarity", "status",
-            "prompt_version", "model_version", "latency_ms", "prompt_embedding", "response_embedding"]
+            "prompt_version", "model_version", "latency_ms", "prompt_embedding", "response_embedding",
+            "release_label", "repo_url"]
     return [dict(zip(keys, r)) for r in cursor.fetchall()]
 
 
@@ -1451,6 +1460,9 @@ def get_past_investigations(conn, company_id, days=30, exclude_id=None):
 
 
 VERSION_FIELDS = ("prompt_version", "model_version")   # whitelisted column names
+# shown on the incident page; the release is context only (no version check runs on it)
+TIMELINE_COLUMNS = (("prompt_version", "prompt_version"), ("model_version", "model_version"),
+                    ("release", "release_label"))
 
 
 def count_version_rows(conn, company_id, field, value):
@@ -1691,26 +1703,28 @@ def distance_series(conn, company_id, start, end, limit=600):
     cursor = conn.cursor()
     cursor.execute("""
         SELECT "timestamp", request_id, id, similarity, is_anomaly, is_nonanswer, prompt_version, model_version,
-               lower(coalesce(status, '')) IN ('error', 'timeout', 'failed', 'failure'), btrim(coalesce(response, '')) = ''
+               lower(coalesce(status, '')) IN ('error', 'timeout', 'failed', 'failure'), btrim(coalesce(response, '')) = '',
+               release_label, repo_url
         FROM outputs WHERE company_id = %s AND "timestamp" BETWEEN %s AND %s
         ORDER BY "timestamp" LIMIT %s
     """, (int(company_id), start, end, int(limit)))
     return [{"t": r[0], "request_id": r[1] or f"out-{r[2]}",
              "distance": None if r[3] is None else round(1.0 - float(r[3]), 4),
              "flagged": bool(r[4]), "nonanswer": bool(r[5]), "prompt_version": r[6], "model_version": r[7],
-             "error": bool(r[8]), "empty": bool(r[9]) and not r[8]}
+             "error": bool(r[8]), "empty": bool(r[9]) and not r[8], "release": r[10], "repo_url": r[11]}
             for r in cursor.fetchall()]
 
 
 def version_timeline(conn, company_id, days=30):
-    """First and last appearance of every prompt_version / model_version value."""
+    """First and last appearance of every prompt_version / model_version / release value (the
+    release is shown as context only: no check runs on it)."""
     cursor = conn.cursor()
     out = []
-    for field in VERSION_FIELDS:
+    for field, column in TIMELINE_COLUMNS:
         cursor.execute(f"""
-            SELECT {field}, min("timestamp"), max("timestamp"), count(*) FROM outputs
-            WHERE company_id = %s AND {field} IS NOT NULL AND "timestamp" > now() - make_interval(days => %s)
-            GROUP BY {field} ORDER BY min("timestamp")
+            SELECT {column}, min("timestamp"), max("timestamp"), count(*) FROM outputs
+            WHERE company_id = %s AND {column} IS NOT NULL AND "timestamp" > now() - make_interval(days => %s)
+            GROUP BY {column} ORDER BY min("timestamp")
         """, (int(company_id), int(days)))
         out += [{"field": field, "value": r[0], "first_seen": r[1], "last_seen": r[2], "answers": r[3]}
                 for r in cursor.fetchall()]

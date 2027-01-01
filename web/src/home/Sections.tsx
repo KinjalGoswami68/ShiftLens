@@ -163,8 +163,8 @@ const CATCHES = [
   "Without prompt_version, our tests still caught every prompt change, after 5 to 39 answers (median 14).",
 ];
 const MISSES = [
-  "False alarms: about 1 in 7 of our test bots raised a false incident at some point. "
-    + "That's roughly 1 per 1,800 normal answers.",
+  "False alarms: about 1 in 7 of our test bots raised a false incident at some point, roughly 1 per 1,800 "
+    + "normal answers. A prompt_version change that didn't change the answers raised one on about 4 in 100 test bots.",
   "A change in what users ask about: it notices, but can't name the cause.",
   "A change during the first 30 answers: it's still learning, so the change can become part of normal.",
   "Wrong facts: change detection doesn't check facts. Spot-checks catch some when you send your documents.",

@@ -46,6 +46,8 @@ One chatbot exchange. Only `prompt` and `response` are required.
 | session_id | string <= 256 | stored only as a hash |
 | quality_score | 0-10 | display only |
 | context | string <= 20,000 | optional RAG context the answer was based on: used only to spot-check that answer, never stored or logged |
+| release | string <= 128 | deployed commit or deploy id; the SDK reads it from the host (`SHIFTLENS_RELEASE` overrides, `off` sends none). Stored and shown as context; no check runs on it |
+| repo_url | https URL <= 300 | the repository, to link a release to its commit; the SDK sends it only when `SHIFTLENS_REPO_URL` is set. Addresses with a user, password or query are dropped |
 
 Response: `status` (`learning` / `provisional` / `ready` / `duplicate`), `learning_state`,
 `detection_active`, `alerts_to_slack`, `baseline_answers`, `hours_of_traffic`, `threshold`,
@@ -83,7 +85,7 @@ run is stored with it in the same transaction.
 | steps | at most 100, in order: `tool` (name, 1-100 chars), `ok` (true / false / null = unknown), `ms`, `status_source` (`exact` from your code, `guessed` by the SDK from the tool result's text), `args_hash` (a keyed hash of the arguments, letters, digits, `-` and `_`, to spot the same call repeated) |
 | model_calls | model calls in the run (default 1) |
 | status | `ok`, `error`, `timeout` or `incomplete` (the run never reached a final answer) |
-| request_id, prompt_version, model_version, tools_version, session_id, context | as in `/ingest`; `tools_version` names the tool definitions (the SDK hashes them) |
+| request_id, prompt_version, model_version, tools_version, session_id, context, release, repo_url | as in `/ingest`; `tools_version` names the tool definitions (the SDK hashes them) |
 
 Tool arguments and tool results are never accepted or stored: unknown fields in a step are
 ignored. Answer: the `/ingest` answer plus `"run": {"id", "steps", "failed_steps", "max_repeat"}`
@@ -303,8 +305,9 @@ evidence          {flagged_examples [{request_id, prompt, response, flagged, pro
                    model_version}], baseline_examples [same, before the incident],
                    items [evidence items: id (R/V/C/S/P..), kind, fact, ...]}
 distance_series   {threshold, points [{t, request_id, distance, flagged, nonanswer,
-                   prompt_version, model_version}]}   from 2 h before opening to 30 min after closing
-version_timeline  [{field, value, first_seen, last_seen, answers}]   last 30 days
+                   prompt_version, model_version, release, repo_url}]}   from 2 h before opening to 30 min after closing
+version_timeline  [{field, value, first_seen, last_seen, answers}]   last 30 days; field is
+                   prompt_version, model_version or release (context only)
 new_topics        [{cluster_id, name}]   only with MUNITO_API_KEY (M15): names of the clusters the
                    investigation marked as a new topic; empty until named
 ```
