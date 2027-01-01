@@ -228,6 +228,16 @@ The upsell prompt v2 replaces v1 after 20 normal answers, while the bot is still
 | 3 | yes (v1 -> v2) | not within 120 answers | 0 of 0 | 0 of 100 | no | - | - |
 | 3 | none | not within 120 answers | 0 of 0 | 0 of 100 | no | - | - |
 
+## Grounding check: tested, not in the product (1 Jan 2027)
+
+We measured six small CPU models (HHEM, three MiniCheck models, two NLI models) for flagging answers
+the bot's documents don't support. On our own demo bot's answers, the ones that caught changed
+answers also flagged most normal ones, even at their strictest setting (for example HHEM: 14 of 20
+normal answers flagged, 18 of 20 changed answers caught). Checking sentence by sentence, a stricter
+threshold and flagging only contradictions did not fix it, so it is not in ShiftLens. Numbers,
+limits (our own test set is only 20 + 20 answers) and the RAGTruth licence note:
+[GROUNDING_STUDY.md](GROUNDING_STUDY.md).
+
 ## Earlier numbers (withdrawn)
 
 Until 29 Dec 2026 the scorecard tables came from a replay that never ran the hourly rebuild. They differed in these cells: about 1 day of history: topic shift 9, 5, 4; control and harmless bump 0 of 3 each; silent change 55, 19, 16; slow drift 29, 21, 25; cause right 21 of 24; baseline answers 176, 155, 206. About 7 days: silent change 39, 17, 14. The page then said a change with no version label was found "after 14 to 55 answers" (the scorecard alone) and false alarms "in about 1 in 7 test runs" (48 of 360 runs, both 28 Dec studies; 49 of 360 with the fix).
