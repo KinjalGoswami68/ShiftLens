@@ -1,7 +1,7 @@
 // The "Works with what you already use" hub. One list drives the wide diagram, the stacked
 // phone layout and the screen-reader list. live: true = released on PyPI and tested (solid,
 // glowing line); live: false = planned (dashed, quiet). Flip a flag only in the deploy that
-// follows the release (Anthropic: after shiftlens 0.4.0 is on PyPI).
+// follows the release (Anthropic: live since shiftlens 0.4.0).
 
 export const W = 1440, H = 780, CORE = 184;
 export const CORE_HOME = { x: 628, y: 318 };
@@ -22,7 +22,7 @@ export const ITEMS: HubItem[] = [
   { id: "openai", label: "OpenAI", live: true, icon: I.bubble, side: "L" },
   { id: "groq", label: "Groq", live: true, icon: I.bolt, side: "L" },
   { id: "http", label: "Any HTTP client", live: true, icon: I.code, side: "L" },
-  { id: "anthropic", label: "Anthropic", live: false, icon: I.doc, side: "L" },
+  { id: "anthropic", label: "Anthropic", live: true, icon: I.doc, side: "L" },
   { id: "langchain", label: "LangChain", live: false, icon: I.link, side: "L" },
   { id: "agents", label: "OpenAI Agents", live: false, icon: I.bot, side: "L" },
   { id: "otel", label: "OpenTelemetry", live: false, icon: I.pulse, side: "L" },

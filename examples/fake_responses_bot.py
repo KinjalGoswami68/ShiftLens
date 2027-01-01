@@ -16,10 +16,10 @@ import json
 import openai
 import shiftlens
 
-POLICY = {"refund": "Refunds take 5 working days after we receive the item.",
+POLICY = {"cod": "Cash on delivery is available for orders up to Rs 10,000.",    # before shipping: "cash on delivery"
+          "refund": "Refunds take 5 working days after we receive the item.",
           "shipping": "Shipping is free on orders above Rs 500.",
-          "warranty": "Every phone has a one-year warranty.",
-          "cod": "Cash on delivery is available for orders up to Rs 10,000."}
+          "warranty": "Every phone has a one-year warranty."}
 QUESTIONS = ["How long do refunds take?", "Is shipping free?", "What warranty does my phone have?",
              "Can I pay cash on delivery?", "When will I get my refund?", "Do you charge for shipping?",
              "Is there a warranty on phones?", "Is COD available?", "Refund timeline please",
