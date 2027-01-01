@@ -195,7 +195,10 @@ class SDK(unittest.TestCase):
         c.create(model="m", messages=loop, tools=tools)
         sent = self.wait_sent(1)
         time.sleep(0.2)
-        self.assertEqual([(x["prompt"], x["response"]) for x in self.sent], [("Can I return my phone?", "Hello!")])
+        # B2: the loop's final answer goes out once, as a run (to /runs) with its tool step
+        self.assertEqual([(x.get("_kind"), x["question"], x["answer"]) for x in self.sent],
+                         [("run", "Can I return my phone?", "Hello!")])
+        self.assertEqual([(st["ok"], st["status_source"]) for st in self.sent[0]["steps"]], [(True, "guessed")])
 
     def test_async_tool_call_reply_is_not_sent(self):
         self.sl.init(api_key="sk-test"); self.sl.auto()

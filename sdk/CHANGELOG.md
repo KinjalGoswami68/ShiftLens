@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Agent runs: `auto()` records a question that needs tools as one run (question, tool steps,
+  final answer) instead of only the final answer; `with shiftlens.run(question)` for exact
+  control, with `run.tool()`, `run.step()` and `run.answer()`. Per step only the tool's name,
+  ok or failed, time and a keyed hash of its arguments are sent. A run without a final answer is
+  not recorded (`stats()["runs_unfinished"]`). Local mode stores runs in a new table; the file is
+  backed up before it is upgraded.
+
 ## 0.4.0
 
 - `auto()` now covers the OpenAI Responses API (`responses.create`, `responses.parse()`,

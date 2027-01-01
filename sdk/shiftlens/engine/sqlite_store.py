@@ -149,7 +149,37 @@ LOCAL_MIGRATIONS = [
         "ALTER TABLE outputs ADD COLUMN release_label TEXT",
         "ALTER TABLE outputs ADD COLUMN repo_url TEXT",
     ]),
+    (5, "agent runs: the tool steps behind an answer (names, ok, timing, keyed hash; never arguments or results)", [
+        """CREATE TABLE runs (
+               id             INTEGER PRIMARY KEY,
+               bot_id         INTEGER NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+               output_id      INTEGER,                -- the run's answer in outputs
+               request_id     TEXT    NOT NULL,
+               created_at     TEXT    NOT NULL,
+               status         TEXT    NOT NULL,       -- ok | error | timeout
+               prompt_version TEXT,
+               model_version  TEXT,
+               tools_version  TEXT,
+               model_calls    INTEGER NOT NULL DEFAULT 1,
+               steps_count    INTEGER NOT NULL DEFAULT 0,
+               failed_steps   INTEGER NOT NULL DEFAULT 0,
+               max_repeat     INTEGER NOT NULL DEFAULT 0,
+               duration_ms    INTEGER,
+               steps          TEXT    NOT NULL DEFAULT '[]')   -- [[tool, ok, ms, status_source, args_hash], ...]""",
+        "CREATE UNIQUE INDEX runs_request_idx ON runs (bot_id, request_id)",
+        "CREATE INDEX runs_bot_time_idx ON runs (bot_id, created_at)",
+    ]),
 ]
+
+
+def run_summary(steps):
+    """(failed_steps, max_repeat) for [[tool, ok, ms, status_source, args_hash], ...], as the server's
+    main.run_summary: calls that failed, and the most calls of one tool with the same arguments."""
+    failed = sum(1 for st in steps if st[1] is False)
+    counts = {}
+    for st in steps:
+        counts[(st[0], st[4])] = counts.get((st[0], st[4]), 0) + 1
+    return failed, max(counts.values(), default=0)
 
 
 def iso(t):
@@ -343,6 +373,57 @@ class SqliteStore:
              meta.get("qa_relevance"), None if meta.get("quality_flags") is None else json.dumps(list(meta["quality_flags"])),
              meta.get("source") or "live", meta.get("release"), meta.get("repo_url")))
         return cur.lastrowid if cur.rowcount == 1 else None
+
+    # ---- agent runs (B2), the same shape as the server's agent_runs ----
+    def save_run(self, bot_id, output_id, run):
+        """Store one run (its answer is already in outputs); returns its id, or None if this
+        request_id is already stored. `run`: request_id, status, model_calls, steps
+        ([{tool, ok, ms, status_source, args_hash}]), and optionally prompt_version,
+        model_version, tools_version, duration_ms."""
+        steps = [[st.get("tool"), st.get("ok"), st.get("ms"), st.get("status_source") or "exact", st.get("args_hash")]
+                 for st in (run.get("steps") or [])][:100]
+        failed, repeat = run_summary(steps)
+        cur = self.conn.execute("""
+            INSERT INTO runs (bot_id, output_id, request_id, created_at, status, prompt_version, model_version,
+                              tools_version, model_calls, steps_count, failed_steps, max_repeat, duration_ms, steps)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (bot_id, request_id) DO NOTHING""",
+            (int(bot_id), output_id, str(run["request_id"]), iso(self._now()), str(run.get("status") or "ok"),
+             run.get("prompt_version"), run.get("model_version"), run.get("tools_version"),
+             1 if run.get("model_calls") is None else int(run["model_calls"]), len(steps), failed, repeat, run.get("duration_ms"), json.dumps(steps)))
+        return cur.lastrowid if cur.rowcount == 1 else None
+
+    _RUN_COLS = """r.id, r.request_id, r.created_at, r.status, r.prompt_version, r.model_version, r.tools_version,
+                   r.model_calls, r.steps_count, r.failed_steps, r.max_repeat, r.duration_ms, r.steps"""
+
+    @staticmethod
+    def _run(row, full=False):
+        steps = json.loads(row[12] or "[]")
+        out = {"id": row[0], "request_id": row[1], "created_at": row[2], "status": row[3], "prompt_version": row[4],
+               "model_version": row[5], "tools_version": row[6], "model_calls": row[7], "steps_count": row[8],
+               "failed_steps": row[9], "max_repeat": row[10], "duration_ms": row[11],
+               "tools": list(dict.fromkeys(st[0] for st in steps))}
+        if full:
+            out["steps"] = [{"tool": st[0], "ok": st[1], "ms": st[2], "status_source": st[3], "args_hash": st[4]}
+                            for st in steps]
+        return out
+
+    def list_runs(self, bot_id, limit=50):
+        rows = self.conn.execute(f"""SELECT {self._RUN_COLS} FROM runs r WHERE r.bot_id = ?
+                                     ORDER BY r.created_at DESC, r.id DESC LIMIT ?""", (int(bot_id), int(limit))).fetchall()
+        return [self._run(r) for r in rows]
+
+    def get_run(self, bot_id, run_id):
+        """One run with its steps, question and final answer; None if not this bot's."""
+        row = self.conn.execute(f"""SELECT {self._RUN_COLS}, o.prompt, o.response, o.quality_flags, o.similarity, o.is_anomaly
+                                    FROM runs r LEFT JOIN outputs o ON o.id = r.output_id
+                                    WHERE r.bot_id = ? AND r.id = ?""", (int(bot_id), int(run_id))).fetchone()
+        if not row:
+            return None
+        out = self._run(row, full=True)
+        out.update({"question": row[13], "answer": row[14], "quality_flags": json.loads(row[15]) if row[15] else [],
+                    "distance": None if row[16] is None else round(1.0 - float(row[16]), 4), "flagged": bool(row[17])})
+        return out
 
     def save_alert(self, bot_id, alert_type, message):
         return self.conn.execute("INSERT INTO alerts (bot_id, alert_type, message, ts) VALUES (?, ?, ?, ?)",

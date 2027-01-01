@@ -29,6 +29,7 @@ answer carries a request_id, so a retry cannot store it twice. `context` (e.g. R
 is used by the server for a spot-check and never stored.
 """
 import atexit, contextvars, json, logging, os, queue, socket, sys, threading, time, urllib.error, urllib.request, uuid
+from . import runs as _runs
 from pathlib import Path
 
 __version__ = "0.4.0"
@@ -217,7 +218,10 @@ def init(api_key=None, url=None, timeout=None, name=None, register=True, mode=No
 # ---- sending -----------------------------------------------------------------------------
 
 def _post(payload):
-    req = urllib.request.Request(_cfg["url"].rstrip("/") + "/ingest", data=json.dumps(payload).encode(),
+    """One answer to /ingest, or one run (payload["_kind"] == "run") to /runs."""
+    path = "/runs" if payload.get("_kind") == "run" else "/ingest"
+    body = {k: v for k, v in payload.items() if k != "_kind"}
+    req = urllib.request.Request(_cfg["url"].rstrip("/") + path, data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json", "X-API-Key": _cfg["api_key"] or ""})
     for attempt in (1, 2):
         try:
@@ -235,7 +239,11 @@ def _post(payload):
 
 def _work():
     while True:
-        payload = _q.get()
+        try:
+            payload = _q.get(timeout=60)
+        except queue.Empty:
+            _runs.sweep()           # automatic runs idle for 10 minutes are dropped (not sent)
+            continue
         try:
             _ready.wait()
             if _cfg["mode"] == "local":
@@ -317,6 +325,47 @@ def track(prompt, response, context=None, **meta):
         pass
 
 
+def _send_run(payload):
+    """Queue one finished run (runs.py decides what is in it); never raises."""
+    try:
+        if not _state["inited"]:
+            init()
+        meta = {"prompt_version": _prompt_version(), "release": _release()}
+        if meta["release"]:
+            meta["repo_url"] = _repo_url(_cfg["mode"] == "local")
+        payload = {**payload, **{k: v for k, v in meta.items() if v is not None}, "_kind": "run"}
+        if payload.get("context") is not None:
+            c = payload["context"]
+            payload["context"] = (c if isinstance(c, str) else "\n\n".join(map(str, c)))[:CONTEXT_MAX]
+        _q.put_nowait(payload)
+    except queue.Full:
+        _state["dropped"] += 1
+    except Exception:
+        pass
+
+
+def run(question=None, session_id=None, context=None, tools_version=None):
+    """An agent run, for exact control: `with shiftlens.run(question) as run:` (or `async with`).
+    Every model call auto() sees inside the block belongs to it; run.tool(name, ok=...) and
+    `with run.step(name):` add tools the model did not ask for; run.answer(text) sets the answer
+    the user saw. Sent when the block ends: the question, the answer, and per tool step only its
+    name, ok/failed, time and a keyed hash of the arguments. Optional: plain auto() already
+    groups tool steps into runs by itself."""
+    return _runs.Run(question, session_id=session_id, context=context, tools_version=tools_version)
+
+
+def start_run(question=None, session_id=None, context=None, tools_version=None):
+    """Like run(), without a `with` block: call .end() yourself."""
+    r = run(question, session_id=session_id, context=context, tools_version=tools_version)
+    r.__enter__()
+    return r
+
+
+def current_run():
+    """The run of the enclosing `with shiftlens.run(...)`, or None."""
+    return _runs.current()
+
+
 def flush(timeout=60):
     """Wait until queued answers are sent (call before a short script exits). Returns True if done.
     Local mode: also waits until every answer is checked and every incident message sent (an
@@ -344,7 +393,7 @@ def flush(timeout=60):
 
 def stats():
     out = {"queued": _q.unfinished_tasks, "dropped": _state["dropped"], "has_key": _ready.is_set(),
-           "patched": list(_state["patched"]), "mode": _cfg["mode"]}
+           "patched": list(_state["patched"]), "mode": _cfg["mode"], **_runs.counts}
     if _state["local"] is not None:
         out.update(local_file=str(_state["local"].path), local_pending=_state["local"].pending())
     return out
@@ -448,6 +497,7 @@ def _delta_asks_for_tools(chunk):
 
 class _ChatAdapter:
     """Chat Completions (OpenAI, Groq): how to read the question, the answer and a tool step."""
+    kind = "chat"
     prompt = staticmethod(_prompt_of)
     answer = staticmethod(_answer_of)
     is_step = staticmethod(_asks_for_tools)
@@ -456,6 +506,18 @@ class _ChatAdapter:
     def take(state, chunk):
         state["parts"].append(_delta_of(chunk))
         state["tools"] = state["tools"] or _delta_asks_for_tools(chunk)
+        if state["tools"]:
+            try:
+                for tc in chunk.choices[0].delta.tool_calls or []:
+                    call = state.setdefault("calls", {}).setdefault(_get(tc, "index", 0), {"id": None, "name": None})
+                    call["id"] = _get(tc, "id") or call["id"]
+                    call["name"] = _get(_get(tc, "function"), "name") or call["name"]
+            except Exception:
+                pass
+
+    @staticmethod
+    def stream_calls(state):
+        return [(c["id"], c["name"], None) for c in state.get("calls", {}).values()]
 
     @staticmethod
     def final(state):
@@ -476,6 +538,11 @@ def _get(obj, name, default=None):
 
 class _ResponsesAdapter:
     """OpenAI Responses API (client.responses.create), C1."""
+    kind = "responses"
+
+    @staticmethod
+    def stream_calls(state):
+        return _runs.reply_calls("responses", state.get("response"))
 
     @staticmethod
     def prompt(kwargs):
@@ -535,6 +602,11 @@ class _AnthropicAdapter:
     runs (stop_reason "tool_use") or that the app must continue ("pause_turn") is a step. Tools
     Anthropic runs itself (web search, code execution) come back with the answer."""
     STEP_STOPS = ("tool_use", "pause_turn")
+    kind = "anthropic"
+
+    @staticmethod
+    def stream_calls(state):
+        return list(state.get("calls", []))
 
     @staticmethod
     def _text_of(content):
@@ -574,6 +646,8 @@ class _AnthropicAdapter:
             state["parts"].append(_get(_get(event, "delta"), "text") or "")
         elif kind == "content_block_start" and _get(_get(event, "content_block"), "type") == "tool_use":
             state["tools"] = True
+            block = _get(event, "content_block")
+            state.setdefault("calls", []).append((_get(block, "id"), _get(block, "name"), None))
         elif kind == "message_delta" and _get(_get(event, "delta"), "stop_reason") in _AnthropicAdapter.STEP_STOPS:
             state["tools"] = True
 
@@ -592,9 +666,9 @@ def _record(kwargs, answer, t0, model=None, status="ok", adapter=_ChatAdapter):
 
 class _Stream:
     """Passes every chunk through unchanged; records the joined text when the stream ends."""
-    def __init__(self, inner, kwargs, t0, adapter=_ChatAdapter):
+    def __init__(self, inner, kwargs, t0, adapter=_ChatAdapter, run=None):
         self._inner, self._kwargs, self._t0, self._done = inner, kwargs, t0, False
-        self._adapter, self._state = adapter, {"parts": [], "tools": False}
+        self._adapter, self._state, self._run = adapter, {"parts": [], "tools": False}, run
 
     def _take(self, chunk):
         try:
@@ -609,7 +683,11 @@ class _Stream:
                 answer = self._adapter.final(self._state)
             except Exception:
                 return
-            if answer is not None:       # None: the stream was a tool step, not an answer
+            if answer is None:           # a tool step, not an answer: it belongs to a run
+                done = self._state.get("response")
+                _runs.after_step(self._run, self._adapter.kind, _prompt_safe(self._adapter, self._kwargs), self._t0,
+                                 self._adapter.stream_calls(self._state), response_id=_get(done, "id"))
+            elif not _runs.after_answer(self._run, answer, model=self._kwargs.get("model")):
                 _record(self._kwargs, answer, self._t0, adapter=self._adapter)
 
     def __iter__(self):
@@ -662,7 +740,7 @@ _noticed = set()
 _inside = contextvars.ContextVar("shiftlens_inside", default=False)   # a wrapped call is running
 
 
-def _notice(label, why):
+def _notice(label, why, advice="so it is not tracked; call shiftlens.track(question, answer) after it"):
     """Tell the developer once per call type, through logging (never raises into the app; with no
     logging set up it prints to stderr; silence it with logging.getLogger("shiftlens").setLevel("ERROR")).
     Not the warnings module: apps run with -W error or pytest's filterwarnings=error would turn it
@@ -671,10 +749,13 @@ def _notice(label, why):
         if (label, why) in _noticed:
             return
         _noticed.add((label, why))
-        _log.warning("ShiftLens: %s %s, so it is not tracked; call shiftlens.track(question, answer) "
-                     "after it. (shown once)", label, why)
+        _log.warning("ShiftLens: %s %s%s. (shown once)", label, why, ", " + advice if advice else "")
     except Exception:
         pass
+
+
+_runs._hooks.update(send=_send_run, notice=lambda label, why: _notice(label, why, advice=""),
+                    home=lambda: _config_file().parent)
 
 
 def _is_raw(result):
@@ -683,7 +764,24 @@ def _is_raw(result):
     return hasattr(result, "http_response")
 
 
-def _after(result, kwargs, t0, adapter, label="this call"):
+def _prompt_safe(adapter, kwargs):
+    try:
+        return adapter.prompt(kwargs)
+    except Exception:
+        return ""
+
+
+def _begin(adapter, kwargs, t0):
+    """The run this call belongs to (runs.py), or None."""
+    return _runs.begin(adapter.kind, kwargs, _prompt_safe(adapter, kwargs), t0)
+
+
+def _failed(run, kwargs, t0, adapter):
+    if not _runs.after_answer(run, "", status="error"):
+        _record(kwargs, "", t0, status="error", adapter=adapter)
+
+
+def _after(result, kwargs, t0, adapter, label="this call", run=None):
     """What a wrapped call returns: the library's own result, or a pass-through stream wrapper."""
     if _is_raw(result):
         _notice(label, "returned a raw HTTP response (with_raw_response or with_streaming_response)")
@@ -691,14 +789,18 @@ def _after(result, kwargs, t0, adapter, label="this call"):
     if kwargs.get("stream"):
         try:
             return _Stream(iter(result) if not hasattr(result, "__next__") and not hasattr(result, "__anext__")
-                           else result, kwargs, t0, adapter)
+                           else result, kwargs, t0, adapter, run)
         except Exception:
             _notice(label, f"returned a stream ShiftLens does not recognise ({type(result).__name__})")
             return result
     try:
         if not adapter.recognises(result):
             _notice(label, f"returned a reply ShiftLens does not recognise ({type(result).__name__})")
-        elif not adapter.is_step(result):      # a tool-call reply is a step, not an answer
+        elif adapter.is_step(result):          # a tool-call reply is a step, not an answer
+            _runs.after_step(run, adapter.kind, _prompt_safe(adapter, kwargs), t0,
+                             _runs.reply_calls(adapter.kind, result),
+                             response_id=getattr(result, "id", None) if adapter.kind == "responses" else None)
+        elif not _runs.after_answer(run, adapter.answer(result), model=kwargs.get("model") or getattr(result, "model", None)):
             _record(kwargs, adapter.answer(result), t0, model=getattr(result, "model", None), adapter=adapter)
     except Exception:
         pass
@@ -710,14 +812,15 @@ def _wrap_sync(orig, adapter=_ChatAdapter, label="this call"):
         if _inside.get():                    # called from inside another wrapped call: counted there
             return orig(self, *args, **kwargs)
         t0, token = time.monotonic(), _inside.set(True)
+        run = _begin(adapter, kwargs, t0)
         try:
             result = orig(self, *args, **kwargs)
         except Exception:
-            _record(kwargs, "", t0, status="error", adapter=adapter)
+            _failed(run, kwargs, t0, adapter)
             raise
         finally:
             _inside.reset(token)
-        return _after(result, kwargs, t0, adapter, label)
+        return _after(result, kwargs, t0, adapter, label, run)
     create.__shiftlens__ = True
     create.__wrapped__ = orig
     return create
@@ -728,14 +831,15 @@ def _wrap_async(orig, adapter=_ChatAdapter, label="this call"):
         if _inside.get():
             return await orig(self, *args, **kwargs)
         t0, token = time.monotonic(), _inside.set(True)
+        run = _begin(adapter, kwargs, t0)
         try:
             result = await orig(self, *args, **kwargs)
         except Exception:
-            _record(kwargs, "", t0, status="error", adapter=adapter)
+            _failed(run, kwargs, t0, adapter)
             raise
         finally:
             _inside.reset(token)
-        return _after(result, kwargs, t0, adapter, label)
+        return _after(result, kwargs, t0, adapter, label, run)
     create.__shiftlens__ = True
     create.__wrapped__ = orig
     return create
@@ -746,16 +850,16 @@ class _StreamManager:
     `with` block ends, the final message the library itself assembled is recorded (or nothing, if
     it was a tool step). The request is made on entering, so a failure there is recorded as an error."""
 
-    def __init__(self, inner, kwargs, adapter, label):
+    def __init__(self, inner, kwargs, adapter, label, run=None):
         self._inner, self._kwargs, self._adapter, self._label = inner, kwargs, adapter, label
-        self._t0, self._stream = time.monotonic(), None
+        self._t0, self._stream, self._run = time.monotonic(), None, run
 
     def _entered(self, stream):
         self._stream = stream
         return stream
 
     def _failed(self):
-        _record(self._kwargs, "", self._t0, status="error", adapter=self._adapter)
+        _failed(self._run, self._kwargs, self._t0, self._adapter)
 
     def _finish(self, exc_type):
         try:
@@ -766,7 +870,10 @@ class _StreamManager:
             msg = getattr(self._stream, "current_message_snapshot", None)
             if msg is None or not self._adapter.recognises(msg):
                 _notice(self._label, "ended without a final message ShiftLens recognises")
-            elif not self._adapter.is_step(msg):
+            elif self._adapter.is_step(msg):
+                _runs.after_step(self._run, self._adapter.kind, _prompt_safe(self._adapter, self._kwargs), self._t0,
+                                 _runs.reply_calls(self._adapter.kind, msg))
+            elif not _runs.after_answer(self._run, self._adapter.answer(msg), model=getattr(msg, "model", None)):
                 _record(self._kwargs, self._adapter.answer(msg), self._t0,
                         model=getattr(msg, "model", None), adapter=self._adapter)
         except Exception:
@@ -808,7 +915,7 @@ def _wrap_stream_manager(orig, adapter, label):
         manager = orig(self, *args, **kwargs)
         try:
             if hasattr(manager, "__enter__") or hasattr(manager, "__aenter__"):
-                return _StreamManager(manager, kwargs, adapter, label)
+                return _StreamManager(manager, kwargs, adapter, label, _begin(adapter, kwargs, time.monotonic()))
             _notice(label, f"returned something ShiftLens does not recognise ({type(manager).__name__})")
         except Exception:
             pass

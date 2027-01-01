@@ -192,6 +192,10 @@ class Local:
         handled = 0
         for inbox_id, raw in rows:
             p = json.loads(raw)
+            is_run = p.get("_kind") == "run"          # a run (B2): its answer, then the run in the same transaction
+            if is_run:
+                p = {**p, "prompt": p.get("question"), "response": p.get("answer"),
+                     "latency_ms": p.get("latency_ms", p.get("duration_ms"))}
             prompt, response = str(p.get("prompt") or "").strip(), str(p.get("response") or "").strip()
             meta = pipeline.make_meta(self.bot_id, p.get("request_id"), p.get("prompt_version"), p.get("model_version"),
                                       p.get("status"), p.get("latency_ms"), p.get("session_id"),
@@ -214,8 +218,10 @@ class Local:
             with self.store.transaction():
                 result = None
                 if prompt:          # an answer without a question cannot be checked: marked done, not stored
+                    save_run = (lambda output_id: self.store.save_run(self.bot_id, output_id, {**p, "request_id": meta["request_id"]})) \
+                        if is_run else None
                     result = pipeline.process_answer(self.store, self.bot_id, prompt, response, meta, vectors,
-                                                     log=lambda *a: None, now=self.clock())
+                                                     after_save=save_run, log=lambda *a: None, now=self.clock())
                     for action in result.get("incident_msgs", []):     # none for a duplicate request_id
                         # as the server: 'opened' with a baseline waits for the note; the rest go now
                         note = action == "open" and result["ready"]

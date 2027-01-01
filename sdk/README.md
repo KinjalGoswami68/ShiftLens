@@ -68,6 +68,33 @@ shiftlens.track(question, answer, model_version="gpt-oss-20b", prompt_version="v
 - Each answer carries a `request_id`, so a retry cannot store it twice.
 - Short script? Call `shiftlens.flush()` before it exits.
 
+Agents with tools: `auto()` records each question that needs tools as one **run**: the
+question, every tool step and the final answer, checked like any other answer. Nothing to add:
+the tool call ids in your requests join the steps together, even when many users ask at once.
+
+```python
+with shiftlens.run(question) as run:          # optional, exact control
+    with run.step("render_invoice", args=order):   # a step the model did not ask for
+        pdf = render(order)
+    run.answer("Here is your invoice.")       # when your app, not the model, gives the answer
+```
+
+- Sent per step: the tool's name, ok or failed, how long it took, whether that came from your
+  code ("exact") or was guessed from the tool's result ("guessed", e.g. a result starting with
+  "error" or a JSON object with `"ok": false`), and a keyed hash of the arguments (to spot the
+  same call repeated). Never sent: tool arguments, tool results, system prompts, or the model's
+  text between steps. The hash key is random, made on your computer and kept in
+  `~/.shiftlens/run_key`.
+- A run that never gets a final answer (your app stops after a tool, or the user leaves) is not
+  recorded: an empty answer would count as a bad one. It is counted in `shiftlens.stats()`
+  (`runs_unfinished`) and one log line says so. Automatic runs with no model call for 10 minutes
+  are closed this way.
+- Where automatic grouping can be wrong: a follow-up request sent from another process than the
+  first call is rebuilt from the request itself (steps without times); a reply streamed but not
+  read to the end leaves its run open; an app that reuses call ids and asks the same question
+  twice at the same moment can have both runs joined. `shiftlens.run(...)` is exact in all three.
+- Example with a fake model: `examples/fake_agent_run.py`.
+
 Have logs from before? Build the baseline from them at once instead of waiting for traffic:
 
 ```python

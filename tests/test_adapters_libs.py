@@ -147,6 +147,22 @@ class LibCase(unittest.TestCase):
         self.assertIn("not tracked", logged[0])
         self.assertIn("shiftlens.track(question, answer)", logged[0])
 
+    def check_run(self, p, steps=(("lookup_order", True, "guessed"),), model_calls=2):
+        """B2: a tool loop's final answer goes out once, as a run: question, answer, model, versions,
+        and per step only the tool name, ok, timing, where ok came from and a keyed hash."""
+        self.assertEqual(p["_kind"], "run")
+        self.assertEqual((p["question"], p["answer"], p["model_version"], p["prompt_version"], p["release"], p["status"]),
+                         (QUESTION, ANSWER, "test-model", "v1", "rel-1", "ok"))
+        self.assertEqual(p["model_calls"], model_calls)
+        self.assertEqual([(st["tool"], st["ok"], st["status_source"]) for st in p["steps"]], list(steps))
+        for st in p["steps"]:
+            self.assertEqual(set(st), {"tool", "ok", "ms", "status_source", "args_hash"})
+            self.assertRegex(st["args_hash"], r"^[A-Za-z0-9_-]{22}$")
+            self.assertGreaterEqual(st["ms"], 0)
+        blob = json.dumps(p)
+        for private in ("A1", "5 days", '\\"days\\": 5', "Be brief", "Find an order"):   # arguments, results, system text
+            self.assertNotIn(private, blob)
+
     def check_payload(self, p, answer=ANSWER, model="test-model"):
         self.assertEqual(p["prompt"], QUESTION)
         self.assertEqual(p["response"], answer)
@@ -191,6 +207,22 @@ class ChatCompletionsMixin:
         sent = self.wait(1)
         self.assertEqual(len(sent), 1)
         self.check_payload(sent[0])
+
+    def test_tool_loop_is_sent_once_as_a_run(self):
+        self.fake.replies += [(200, chat_completion(None, TOOL_CALL), "json"), (200, chat_completion(ANSWER), "json")]
+        c = self.client()
+        tools = [{"type": "function", "function": {"name": "lookup_order", "parameters": {"type": "object"}}}]
+        first = self.ask(c, tools=tools)
+        self.assertEqual(first.choices[0].message.tool_calls[0].id, "call_1")
+        self.assertTrue(self.quiet())
+        c.chat.completions.create(model="test-model", tools=tools, messages=[
+            {"role": "system", "content": "Be brief."}, {"role": "user", "content": QUESTION},
+            {"role": "assistant", "content": None, "tool_calls": TOOL_CALL},
+            {"role": "tool", "tool_call_id": "call_1", "content": "{\"days\": 5}"}])
+        sent = self.wait(1)
+        self.assertTrue(self.quiet())
+        self.assertEqual(len(sent), 1)
+        self.check_run(sent[0])
 
     def test_stream_passes_every_chunk_and_records_the_joined_text(self):
         parts = ["Refunds take ", "5 working ", "days."]
@@ -370,8 +402,20 @@ class OpenAIResponses(LibCase):
         self.ask(c, tools=tools, input=[{"role": "user", "content": QUESTION}, FUNCTION_CALL,
                                         {"type": "function_call_output", "call_id": "call_1", "output": "{\"days\": 5}"}])
         sent = self.wait(1)
+        self.assertTrue(self.quiet())
         self.assertEqual(len(sent), 1)
-        self.check_payload(sent[0])
+        self.check_run(sent[0])
+
+    def test_tool_loop_with_previous_response_id(self):
+        """The follow-up carries only the tool output and previous_response_id: joined through the response id."""
+        self.fake.replies += [(200, response_obj([FUNCTION_CALL]), "json"), (200, response_obj([message_item(ANSWER)]), "json")]
+        c = self.client()
+        first = self.ask(c, tools=[{"type": "function", "name": "lookup_order", "parameters": {"type": "object"}}])
+        self.ask(c, previous_response_id=first.id,
+                 input=[{"type": "function_call_output", "call_id": "call_1", "output": "error: order service down"}])
+        p = self.wait(1)[0]
+        self.assertEqual((p["_kind"], p["question"], p["answer"], p["model_calls"]), ("run", QUESTION, ANSWER, 2))
+        self.assertEqual([(st["tool"], st["ok"], st["status_source"]) for st in p["steps"]], [("lookup_order", False, "guessed")])
 
     def test_provider_run_tools_still_count_as_an_answer(self):
         self.fake.replies.append((200, response_obj([WEB_SEARCH, message_item(ANSWER)]), "json"))
@@ -553,8 +597,19 @@ class AnthropicMessages(LibCase):
             {"role": "user", "content": QUESTION}, {"role": "assistant", "content": [TOOL_USE]},
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "5 days"}]}])
         sent = self.wait(1)
+        self.assertTrue(self.quiet())
         self.assertEqual(len(sent), 1)
-        self.check_payload(sent[0])                       # the question, not the tool result
+        self.check_run(sent[0])                           # the question, not the tool result
+
+    def test_tool_result_is_error_is_exact(self):
+        self.fake.replies += [(200, anthropic_message([TOOL_USE], stop="tool_use"), "json"),
+                              (200, anthropic_message(TEXT), "json")]
+        c = self.client()
+        self.ask(c)
+        self.ask(c, messages=[
+            {"role": "user", "content": QUESTION}, {"role": "assistant", "content": [TOOL_USE]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "5 days", "is_error": True}]}])
+        self.check_run(self.wait(1)[0], steps=(("lookup_order", False, "exact"),))
 
     def test_pause_turn_is_not_an_answer_yet(self):
         self.fake.replies.append((200, anthropic_message([{"type": "server_tool_use", "id": "srv_1", "name": "web_search",
