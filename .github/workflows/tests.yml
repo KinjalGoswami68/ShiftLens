@@ -63,6 +63,16 @@ jobs:
           grep -E -A 12 "^(FAIL|ERROR): " test-results/unittest.txt | grep -E "Error|assert" | head -n 20 | sed 's/^/::error title=Failure detail::/' || true
           exit $st
 
+      - name: Agent scorecard matches the code (scripted runs, no AI calls, about a minute)
+        run: |
+          python scripts/agent_scorecard.py > scorecard.txt 2>&1 || { tail -n 30 scorecard.txt; exit 1; }
+          grep "^long quiet" scorecard.txt | sed 's/^/::notice title=Agent scorecard::/'
+          if ! git diff --quiet -- docs/AGENT_SCORECARD.md; then
+            git diff --stat -- docs/AGENT_SCORECARD.md
+            echo "::error title=Agent scorecard::docs/AGENT_SCORECARD.md differs from what the code measures; run python scripts/agent_scorecard.py and commit it"
+            exit 1
+          fi
+
       - name: Isolation result table
         if: always()
         uses: actions/upload-artifact@v5

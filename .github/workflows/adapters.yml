@@ -1,7 +1,8 @@
 # C0: every night, install the newest openai, groq, anthropic, openai-agents, langchain-core and
 # langgraph libraries and run the adapter tests against fake transports (tests/test_adapters_libs.py),
 # the Agents SDK's own scripted model (tests/test_adapters_agents.py) and LangChain's own fake chat
-# model (tests/test_adapters_langchain.py). No key, no network call to any AI
+# model (tests/test_adapters_langchain.py), and the agent simulator's parity check across all of them
+# (tests/test_agent_sim.py). No key, no network call to any AI
 # provider or to ShiftLens, no issue opened, nothing sent anywhere: when a library changes
 # something auto() depends on, this run fails and shows it in the Actions tab.
 name: adapters
@@ -16,6 +17,8 @@ on:
       - tests/test_adapters_libs.py
       - tests/test_adapters_agents.py
       - tests/test_adapters_langchain.py
+      - tests/test_agent_sim.py
+      - scripts/agent_sim.py
       - .github/workflows/adapters.yml
 
 permissions:
@@ -49,7 +52,7 @@ jobs:
           SHIFTLENS_REQUIRE_LIBS: "1"
         run: |
           set -o pipefail
-          python -m unittest tests.test_adapters_libs tests.test_adapters_agents tests.test_adapters_langchain -v 2>&1 | tee adapter-tests.txt
+          python -m unittest tests.test_adapters_libs tests.test_adapters_agents tests.test_adapters_langchain tests.test_agent_sim -v 2>&1 | tee adapter-tests.txt
       - name: Name the failing tests (annotations are public; the log needs sign-in)
         if: failure()
         run: |
