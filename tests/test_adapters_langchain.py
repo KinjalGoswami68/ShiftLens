@@ -149,6 +149,21 @@ class LangChain(unittest.TestCase):
         self.check_run(self.wait(1)[0], "Where is A1?", "Order A1 shipped; stock unknown.",
                        [("lookup_order", True, "guessed"), ("check_stock", False, "exact")], 2)
 
+    def test_a_model_call_that_lost_its_parent_stays_in_the_run(self):
+        """On Python 3.10 an async node that calls a model without passing `config` loses the
+        parent link; cutting the callbacks off does the same on any version."""
+        model = ToolFake(messages=iter(tool_replies()))
+        g = StateGraph(MessagesState)
+        g.add_node("model", lambda state: {"messages": [model.invoke(state["messages"], {"callbacks": []})]})
+        g.add_node("tools", ToolNode([lookup_order, check_stock], handle_tool_errors=True))
+        g.add_edge(START, "model")
+        g.add_conditional_edges("model", tools_condition)
+        g.add_edge("tools", "model")
+        g.compile().invoke({"messages": [("user", "Where is A1?")]})
+        p = self.wait(1)[0]                          # one run, no separate answer for the model calls
+        self.check_run(p, "Where is A1?", "Order A1 shipped; stock unknown.",
+                       [("lookup_order", True, "guessed"), ("check_stock", False, "exact")], 2)
+
     def test_streamed_graph(self):
         for _ in graph(ToolFake(messages=iter(tool_replies()))).stream({"messages": [("user", "Where is A1?")]}):
             pass
