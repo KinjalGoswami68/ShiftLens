@@ -2,6 +2,7 @@
 The `shiftlens` command (local mode). Plain words, times in this computer's time zone, and every
 problem ends with what to do next.
 
+  shiftlens init [PATH]                      find the AI libraries a project uses and set it up
   shiftlens local setup                      download the model once
   shiftlens local status [BOT]               what ShiftLens knows about a bot
   shiftlens local alerts [BOT] [slack|discord|webhook [URL] | off]
@@ -582,11 +583,28 @@ def cmd_incident(args):
     L.store.close()
 
 
+def cmd_init(args):
+    from . import init_cmd
+    try:
+        return init_cmd.run(args, out=out)
+    except init_cmd.Refused as e:
+        raise Stop(f"{e}.")
+
+
 # ---- entry point ------------------------------------------------------------------------------
 def parser():
     p = argparse.ArgumentParser(prog="shiftlens", description="ShiftLens local mode: see incidents and set up "
                                 "alerts for bots that run with shiftlens.auto(mode=\"local\").")
     sub = p.add_subparsers(dest="cmd")
+    ini = sub.add_parser("init", help="find the AI libraries a project uses, show the lines to add, and offer to "
+                         "add them (never without showing the diff and asking)")
+    ini.add_argument("path", nargs="?", help="the project folder (default: this one)")
+    ini.add_argument("--name", help="the bot's name (default: the folder's name)")
+    ini.add_argument("--file", help="the file where the app starts, if not the one init picks")
+    kind = ini.add_mutually_exclusive_group()
+    kind.add_argument("--local", action="store_true", help="local mode: everything stays on this computer")
+    kind.add_argument("--hosted", action="store_true", help="hosted mode (the default)")
+    ini.add_argument("--print", dest="print_only", action="store_true", help="only print; ask nothing, change nothing")
     loc = sub.add_parser("local", help="set up and run local mode")
     ls = loc.add_subparsers(dest="local_cmd")
     ls.add_parser("setup", help="download the model once")
@@ -629,7 +647,7 @@ def main(argv=None):
         args.bot = None
     commands = {("local", "setup"): cmd_setup, ("local", "status"): cmd_status, ("local", "alerts"): cmd_alerts,
                 ("local", "run"): cmd_run, ("local", "demo"): cmd_demo, ("incidents", None): cmd_incidents,
-                ("incident", None): cmd_incident}
+                ("incident", None): cmd_incident, ("init", None): cmd_init}
     fn = commands.get((args.cmd, getattr(args, "local_cmd", None)))
     if fn is None:
         p.print_help()

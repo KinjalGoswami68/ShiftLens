@@ -44,6 +44,12 @@ sends alerts straight from your computer to your own Slack, Discord or webhook. 
 including exactly what leaves your computer, are in
 [docs/LOCAL_MODE.md](https://github.com/KinjalGoswami68/ShiftLens/blob/main/docs/LOCAL_MODE.md).
 
+Not sure what to add? `shiftlens init` in your project folder finds the AI libraries it uses
+(Python imports and dependency files), prints the exact lines and where they go, and offers to
+add them, to connect alerts and to run the demo. It shows the diff and asks before changing any
+file; `shiftlens init --print` (or running it without a terminal) only prints. It reads your
+project's files and sends nothing anywhere.
+
 By hand, for any other client:
 
 ```python
