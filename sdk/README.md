@@ -94,6 +94,13 @@ with shiftlens.run(question) as run:          # optional, exact control
   read to the end leaves its run open; an app that reuses call ids and asks the same question
   twice at the same moment can have both runs joined. `shiftlens.run(...)` is exact in all three.
 - Example with a fake model: `examples/fake_agent_run.py`.
+- OpenAI Agents SDK (`openai-agents`): `auto()` adds a tracing processor with
+  `add_trace_processor` (yours stay as they are), so every `Runner.run`, `run_sync` and
+  `run_streamed` is one run: function tools and handoffs are its steps (a tool that raised is
+  failed, exactly), and the final output is its answer (structured output as JSON). A run stopped
+  by a guardrail is not recorded. With `trace_include_sensitive_data=False` a tool's ok is unknown
+  unless it raised, and no argument hash is sent; with tracing off, the answer is still recorded
+  without steps. Example with the SDK's own scripted model: `examples/fake_openai_agents.py`.
 
 Have logs from before? Build the baseline from them at once instead of waiting for traffic:
 

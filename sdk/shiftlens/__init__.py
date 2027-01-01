@@ -970,4 +970,9 @@ def auto(prompt_version=None, mode=None, **init_kwargs):
                     _state["patched"].append(f"{lib}.{cls_name}" + ("" if method == "create" else f".{method}"))
                 except Exception:
                     continue
+    try:
+        from . import agents_sdk
+        _state["patched"].extend(agents_sdk.install())
+    except Exception:
+        pass
     return list(_state["patched"])

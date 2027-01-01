@@ -1,5 +1,6 @@
-# C0: every night, install the newest openai, groq and anthropic libraries and run the adapter
-# tests against fake transports (tests/test_adapters_libs.py). No key, no network call to any AI
+# C0: every night, install the newest openai, groq, anthropic and openai-agents libraries and run
+# the adapter tests against fake transports (tests/test_adapters_libs.py) and the Agents SDK's own
+# scripted model (tests/test_adapters_agents.py). No key, no network call to any AI
 # provider or to ShiftLens, no issue opened, nothing sent anywhere: when a library changes
 # something auto() depends on, this run fails and shows it in the Actions tab.
 name: adapters
@@ -12,6 +13,7 @@ on:
     paths:
       - sdk/shiftlens/**
       - tests/test_adapters_libs.py
+      - tests/test_adapters_agents.py
       - .github/workflows/adapters.yml
 
 permissions:
@@ -35,12 +37,12 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Install the newest client libraries
-        run: python -m pip install -q --upgrade openai groq anthropic
+        run: python -m pip install -q --upgrade openai groq anthropic openai-agents
       - name: Versions under test
         run: |
-          v=$(python -c "import openai, groq, anthropic; print(f'openai {openai.__version__}, groq {groq.__version__}, anthropic {anthropic.__version__}')")
+          v=$(python -c "import openai, groq, anthropic, importlib.metadata as m; print(f'openai {openai.__version__}, groq {groq.__version__}, anthropic {anthropic.__version__}, openai-agents {m.version(\"openai-agents\")}')")
           echo "::notice title=adapter libraries (Python ${{ matrix.python }})::$v"
       - name: Adapter tests (fake transports only; a missing library or class fails here)
         env:
           SHIFTLENS_REQUIRE_LIBS: "1"
-        run: python -m unittest tests.test_adapters_libs -v
+        run: python -m unittest tests.test_adapters_libs tests.test_adapters_agents -v

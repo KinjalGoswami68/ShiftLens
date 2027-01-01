@@ -253,6 +253,7 @@ class Run:
         self.model_calls, self.model, self.status = 0, None, None
         self.final, self.ended, self._token = None, False, None
         self.request_id = str(uuid.uuid4())
+        self._external = 0       # > 0 while an agent framework (agents_sdk.py) feeds this run
 
     # -- what your code can add --
     def tool(self, name, ok=None, ms=None, args=None):
@@ -425,6 +426,8 @@ def begin(kind, kwargs, prompt, t0):
     tool calls and results its request carries."""
     try:
         run = current()
+        if run is not None and run._external:
+            return run          # an agent framework records this run; the adapter stands aside
         hist = history(kind, kwargs)
         with _lock:
             _sweep(t0)
@@ -463,6 +466,8 @@ def begin(kind, kwargs, prompt, t0):
 
 def after_step(run, kind, prompt, t0, calls, response_id=None):
     """A reply that asks for tools: open (or continue) the run and note the calls."""
+    if run is not None and run._external:
+        return
     try:
         now = time.monotonic()
         with _lock:
@@ -485,6 +490,8 @@ def after_answer(run, answer, model=None, status="ok"):
     run, not as a separate answer)."""
     if run is None:
         return False
+    if run._external:
+        return True
     try:
         run.model = model or run.model
         if status != "ok":
