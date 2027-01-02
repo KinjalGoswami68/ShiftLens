@@ -107,18 +107,37 @@ class Tests(unittest.TestCase):
         self.assertEqual(agent_sim.stream("loop", 1, before=40, after=20)[5]["steps"][0]["tool"], runs[5]["steps"][0]["tool"])
 
     def test_scorecard_replay_on_one_seed(self):
+        """Through the production run path (store + runwatch) with the simulated clock."""
         rec = agent_sim.Recorder()
         try:
-            quiet = [agent_sim.stream("quiet", 1, 300, 100, rec)]
-            loop = [agent_sim.stream("loop", 1, 300, 100, rec)]
+            quiet = agent_sim.stream("quiet", 1, 300, 100, rec)
+            loop = agent_sim.stream("loop", 1, 300, 100, rec)
         finally:
             rec.close()
-        with mock.patch.object(agent_scorecard, "NS", (30,)), mock.patch.object(agent_scorecard, "ALPHAS", (0.001,)):
-            q = agent_scorecard.score_case("quiet", quiet, 300)[(30, 0.001)]
-            lp = agent_scorecard.score_case("loop", loop, 300)[(30, 0.001)]
+        ts = agent_scorecard.times(300, 100, 5)
+        q = agent_scorecard.score([], [agent_scorecard.incidents(agent_scorecard.replay(quiet, ts))], 300)
+        lp = agent_scorecard.score(agent_sim.CASES["loop"][2], [agent_scorecard.incidents(agent_scorecard.replay(loop, ts))], 300)
         self.assertEqual(q["false"], 0)
         self.assertEqual((lp["caught"], lp["false"]), (1, 0))
-        self.assertLessEqual(lp["delay"], 40)
+        self.assertLessEqual(lp["delay"], 60)
+
+    def test_runwatch_time_rules(self):
+        """Runs younger than the delay are not normal runs yet; the version check needs a full group."""
+        from datetime import timedelta
+        from shiftlens.engine import runwatch
+        from shiftlens.engine.sqlite_store import SqliteStore
+        clock = {"t": agent_scorecard.START}
+        store = SqliteStore(":memory:", clock=lambda: clock["t"], log=lambda *a: None)
+        bot = store.create_bot("b")
+        runwatch.forget()
+        for i in range(60):                                   # 60 runs in one hour: nothing is old enough
+            clock["t"] = agent_scorecard.START + timedelta(minutes=i)
+            store.save_run(bot, None, {"request_id": f"r{i}", "steps": [{"tool": "search", "ok": True, "args_hash": str(i)}]})
+            self.assertEqual(runwatch.after_run(store, bot, now=clock["t"]), [])
+        self.assertEqual(len(store.run_rows(bot, 500, older_than_hours=6)), 0)
+        clock["t"] += timedelta(hours=7)
+        self.assertEqual(len(store.run_rows(bot, 500, older_than_hours=6)), 60)
+        self.assertEqual([r["id"] for r in store.run_rows(bot, 3, before_id=10)], [9, 8, 7])
 
 
 # ---- parity: the same scripted runs through each framework -----------------------------------
@@ -289,8 +308,8 @@ class Parity(unittest.TestCase):
         self.assertEqual([key(p) if p else None for p in got], self.expected())
 
     def test_plain_auto_on_openai(self):
-        """Plain auto(), nothing else: a tool's failure is guessed from its result text, and a
-        question answered without any tool is a plain answer, not a run (see the scorecard's limits)."""
+        """Plain auto(), nothing else: a tool's failure is guessed from its result text; a question
+        answered without any tool while the app's tools were on offer is a run with zero steps."""
         try:
             import openai
         except ImportError:
@@ -332,12 +351,10 @@ class Parity(unittest.TestCase):
                     messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
         got = self.each(go)
         want = self.expected()
-        for p, (q, steps), w in zip(got, self.plans, want):
-            if not steps:
-                self.assertIsNone(p, q)                  # no tool: a plain answer, not a run
-            else:
-                self.assertEqual(key(p), w)
-                self.assertEqual({s["status_source"] for s in p["steps"]}, {"guessed"})
+        self.assertEqual([key(p) if p else None for p in got], want)
+        for p in got:
+            self.assertLessEqual({s["status_source"] for s in p["steps"]}, {"guessed"})
+        self.assertTrue(any(not p["steps"] for p in got), "zero-step runs are included")
 
 
 if __name__ == "__main__":

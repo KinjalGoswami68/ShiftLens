@@ -254,7 +254,115 @@ def plan_travel(rng, b):
     return q, steps
 
 
-AGENTS = {"volt": (plan, NORMAL, CASES), "travel": (plan_travel, T_NORMAL, T_CASES)}
+# ---- the held-out agent: an IT helpdesk (built after the setting was frozen on 1 Jan 2027) -------
+#   howto    35%  search_kb 1-2 times, 20% also send_email
+#   account  25%  get_user, 60% reset_password, 30% send_email
+#   outage   20%  check_status, run_diagnostic 1-3 times, 50% create_ticket
+#   ticket   12%  get_user, then create_ticket (60%) or update_ticket, 30% get_logs
+#   chat      8%  no tool
+# The calls of one run come in shuffled order (parallel tool calls).
+O_MIX = {"howto": 0.35, "account": 0.25, "outage": 0.20, "ticket": 0.12, "chat": 0.08}
+O_FAIL = {"search_kb": 0.02, "get_user": 0.03, "reset_password": 0.04, "check_status": 0.02, "create_ticket": 0.03,
+          "update_ticket": 0.03, "run_diagnostic": 0.08, "send_email": 0.02, "get_logs": 0.05, "escalate_oncall": 0.02}
+O_MS = {"search_kb": 250, "get_user": 120, "reset_password": 600, "check_status": 180, "create_ticket": 700,
+        "update_ticket": 500, "run_diagnostic": 4000, "send_email": 300, "get_logs": 900, "escalate_oncall": 400}
+O_NORMAL = {"mix": O_MIX, "fail": O_FAIL, "skip_kb": 0.0, "wrong_user": 0.0, "loop": 0.0, "extra": 0.0,
+            "new_tool": 0.0, "skip_logs": 0.0, "versions": ("v1", "model-a", "tools-1")}
+
+
+def _o(**kw):
+    out = {**O_NORMAL, **kw}
+    if "fail" in kw:
+        out["fail"] = {**O_FAIL, **kw["fail"]}
+    return out
+
+
+O_CASES = {
+    "quiet": ("nothing changes", O_NORMAL, []),
+    "quiet_mix": ("the question mix shifts (outages 20% -> 30%, how-to 35% -> 25%)",
+                  _o(mix={"howto": 0.25, "account": 0.25, "outage": 0.30, "ticket": 0.12, "chat": 0.08}), []),
+    "quiet_version_bump": ("prompt v1 -> v2, same behaviour", _o(versions=("v2", "model-a", "tools-1")), []),
+    "dropped_tool": ("prompt v2: 85% of how-to questions answered without search_kb",
+                     _o(skip_kb=0.85, versions=("v2", "model-a", "tools-1")), [("tool_dropped", "search_kb")]),
+    "wrong_tool": ("model b: 70% of account questions call check_status instead of get_user",
+                   _o(wrong_user=0.7, versions=("v1", "model-b", "tools-1")), [("tool_dropped", "get_user")]),
+    "loop": ("model b: 25% of runs repeat one knowledge-base search 3 times with the same arguments",
+             _o(loop=0.25, versions=("v1", "model-b", "tools-1")), [("loop", None)]),
+    "failure_jump": ("no version change: the user directory fails 35% of lookups",
+                     _o(fail={"get_user": 0.35}), [("failures_up", "get_user")]),
+    "more_steps": ("model b: 60% of runs add 2-3 extra searches or diagnostics",
+                   _o(extra=0.6, versions=("v1", "model-b", "tools-1")), [("more_steps", None)]),
+    "tool_definition_change": ("tools-2: create_ticket's new schema makes 50% of calls fail",
+                               _o(fail={"create_ticket": 0.50}, versions=("v1", "model-a", "tools-2")),
+                               [("failures_up", "create_ticket")]),
+    "new_tool": ("no version change: 15% of runs call escalate_oncall, never used before",
+                 _o(new_tool=0.15), [("tool_new", "escalate_oncall")]),
+    "rare_tool_dropped": ("prompt v2: get_logs (about 4% of runs) no longer called",
+                          _o(skip_logs=1.0, versions=("v2", "model-a", "tools-1")), [("tool_dropped", "get_logs")]),
+    "rare_tool_failing": ("no version change: update_ticket fails 60% of calls (about 5% of runs)",
+                          _o(fail={"update_ticket": 0.6}), [("failures_up", "update_ticket")]),
+}
+
+
+def plan_ops(rng, b):
+    kind = _pick(rng, b["mix"])
+    steps = []
+    user = f"u{rng.randint(100, 999)}"
+
+    def call(tool, args, retries=1):
+        for _ in range(retries + 1):
+            ok = rng.random() >= b["fail"].get(tool, 0.0)
+            steps.append((tool, args, ok, int(O_MS[tool] * rng.lognormvariate(0, 0.6))))
+            if ok:
+                return
+
+    if kind == "howto":
+        q = "How do I set up the VPN?"
+        if rng.random() >= b["skip_kb"]:
+            topic = rng.choice(["vpn", "printer", "mfa", "wifi"])
+            for k in range(rng.randint(1, 2)):
+                call("search_kb", {"q": topic, "page": k})
+            if rng.random() < b["loop"]:
+                for _ in range(3):
+                    steps.append(("search_kb", {"q": topic, "page": 9}, True, O_MS["search_kb"]))
+        if rng.random() < 0.2:
+            call("send_email", {"to": user})
+    elif kind == "account":
+        q = "I am locked out of my account."
+        call("check_status" if rng.random() < b["wrong_user"] else "get_user", {"user": user})
+        if rng.random() < 0.6:
+            call("reset_password", {"user": user})
+        if rng.random() < 0.3:
+            call("send_email", {"to": user})
+    elif kind == "outage":
+        q = "Email is down for our team."
+        call("check_status", {"service": "email"})
+        for k in range(rng.randint(1, 3)):
+            call("run_diagnostic", {"service": "email", "probe": k}, retries=0)
+        if rng.random() < 0.5:
+            call("create_ticket", {"service": "email"})
+    elif kind == "ticket":
+        q = "Any update on my ticket?"
+        call("get_user", {"user": user})
+        call("create_ticket" if rng.random() < 0.6 else "update_ticket", {"user": user})
+        if rng.random() < 0.3 and rng.random() >= b["skip_logs"]:
+            call("get_logs", {"user": user})
+    else:
+        q = "Thanks, that worked!"
+    if rng.random() < b["loop"] and kind != "howto":
+        for _ in range(3):
+            steps.append(("search_kb", {"q": "loop", "page": 0}, True, O_MS["search_kb"]))
+    if steps and rng.random() < b["extra"]:
+        for k in range(rng.randint(2, 3)):
+            call(rng.choice(["search_kb", "run_diagnostic"]), {"extra": k, "n": rng.random()}, retries=0)
+    if rng.random() < b["new_tool"]:
+        call("escalate_oncall", {"kind": kind}, retries=0)
+    rng.shuffle(steps)
+    return q, steps
+
+
+AGENTS = {"volt": (plan, NORMAL, CASES), "travel": (plan_travel, T_NORMAL, T_CASES),
+          "helpdesk": (plan_ops, O_NORMAL, O_CASES)}
 
 
 class Recorder:

@@ -8,6 +8,8 @@
   ok or failed, time and a keyed hash of its arguments are sent. A run without a final answer is
   not recorded (`stats()["runs_unfinished"]`). Local mode stores runs in a new table; the file is
   backed up before it is upgraded.
+- Plain `auto()`: a question asked with the app's own function tools on offer is a run even when
+  the model uses none (zero steps). Provider-run tools and `tool_choice="none"` do not count.
 - OpenAI Agents SDK: `auto()` records each `Runner.run` / `run_sync` / `run_streamed` as a run,
   with tool steps and handoffs from the SDK's official tracing processor, and does not count the
   same model calls again through the OpenAI adapter.

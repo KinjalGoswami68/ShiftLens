@@ -45,7 +45,7 @@ def fake_chat():
         if kw.get("fail"):
             raise RuntimeError("provider down")
         msgs = kw["messages"]
-        if kw.get("tools") and msgs[-1]["role"] == "user":
+        if kw.get("tools") and msgs[-1]["role"] == "user" and not kw.get("direct"):
             calls = [Obj(id=cid, type="function", function=Obj(name=kw.get("tool", "lookup_order"),
                                                                  arguments=kw.get("args", '{"order": "A1"}')))
                      for cid in kw.get("call_ids") or [kw.get("call_id", "call_1")]]
@@ -132,6 +132,35 @@ class Automatic(Base):
         for private in ("A1\\\"", '"order"', "12 Elm Street", "eta", "Secret system text"):
             self.assertNotIn(private, blob)
         self.assertEqual(set(self.sent[0]["steps"][0]), {"tool", "ok", "ms", "status_source", "args_hash"})
+
+    def test_tools_offered_but_not_used_is_a_zero_step_run(self):
+        # the app offered its own function tools and the model answered directly: a run with no
+        # steps, so a tool the model stops using shows as a falling share of runs
+        self.c.create(model="m", messages=[{"role": "user", "content": "Where is order A1?"}], tools=TOOLS, direct=True)
+        p = self.wait(1)[0]
+        self.assertEqual((p["_kind"], p["question"], p["answer"], p["steps"], p["model_calls"], p["status"]),
+                         ("run", "Where is order A1?", "It ships tomorrow.", [], 1, "ok"))
+
+    def test_tools_forbidden_or_not_offered_is_a_plain_answer(self):
+        self.c.create(model="m", messages=[{"role": "user", "content": "Hi"}], tools=TOOLS, tool_choice="none", direct=True)
+        self.c.create(model="m", messages=[{"role": "user", "content": "Hi again"}], tools=[], direct=True)
+        sent = self.wait(2)
+        self.assertEqual([("_kind" in p, p.get("prompt")) for p in sent], [(False, "Hi"), (False, "Hi again")])
+
+    def test_which_tools_count_as_the_apps_own(self):
+        offers = self.runs.offers_tools
+        fn = {"type": "function", "name": "lookup_order", "parameters": {}}
+        self.assertTrue(offers("chat", {"tools": TOOLS}))
+        self.assertTrue(offers("chat", {"functions": [{"name": "f"}]}))
+        self.assertFalse(offers("chat", {"functions": [{"name": "f"}], "function_call": "none"}))
+        self.assertFalse(offers("responses", {"tools": [{"type": "web_search"}, {"type": "file_search"}]}))
+        self.assertTrue(offers("responses", {"tools": [{"type": "web_search"}, fn]}))
+        self.assertFalse(offers("responses", {"tools": [fn], "tool_choice": "none"}))
+        self.assertTrue(offers("anthropic", {"tools": [{"name": "lookup_order", "input_schema": {}}]}))
+        self.assertTrue(offers("anthropic", {"tools": [{"type": "bash_20250124", "name": "bash"}]}))     # the app runs it
+        self.assertFalse(offers("anthropic", {"tools": [{"type": "web_search_20250305", "name": "web_search"}]}))
+        self.assertFalse(offers("anthropic", {"tools": [{"name": "t", "input_schema": {}}], "tool_choice": {"type": "none"}}))
+        self.assertFalse(offers("chat", {}))
 
     def test_an_answer_without_tools_is_sent_as_before(self):
         self.c.create(model="m", messages=[{"role": "user", "content": "Hi"}])

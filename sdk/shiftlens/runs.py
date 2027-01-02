@@ -216,6 +216,36 @@ def history(kind, kwargs):
     return out
 
 
+# tools a provider runs itself (its answer arrives in one call): they are not the app's tools
+_PROVIDER_TOOLS = ("web_search", "web_fetch", "file_search", "code_interpreter", "code_execution", "computer_use_preview",
+                   "image_generation", "mcp", "local_shell")
+
+
+def offers_tools(kind, kwargs):
+    """True when the request offers the model at least one of the app's own function tools (and
+    does not forbid using them). Then an answer with no tool call is still a run, with zero steps
+    (plain auto() sees every such question, so a tool the model stops using shows as a falling
+    share). Tools the provider runs itself do not count."""
+    try:
+        choice = kwargs.get("tool_choice")
+        if choice == "none" or (isinstance(choice, dict) and _g(choice, "type") == "none"):
+            return False
+        tools = list(kwargs.get("tools") or [])
+        if kind == "chat":
+            if kwargs.get("functions") and kwargs.get("function_call") != "none":
+                return True
+            return any(_g(t, "type", "function") == "function" for t in tools)
+        if kind == "responses":
+            return any(_g(t, "type") == "function" for t in tools)
+        if kind == "anthropic":
+            # client tools: custom ones (no type, or "custom") and the Anthropic-defined tools the app
+            # runs (bash, text editor, computer, memory); web search / fetch / code execution run at Anthropic
+            return any(not str(_g(t, "type") or "custom").startswith(_PROVIDER_TOOLS) for t in tools)
+    except Exception:
+        pass
+    return False
+
+
 def reply_calls(kind, result):
     """The tool calls a step reply asks for: [(id, name, args)]."""
     try:
@@ -448,6 +478,11 @@ def begin(kind, kwargs, prompt, t0):
                     run = Run(prompt, _auto=True)
                     run.t0, run.model_calls = t0, hist["turns"]
                     _open[id(run)] = run
+            if run is None and prompt and offers_tools(kind, kwargs):
+                # a fresh question with the app's tools on offer: a run, even if the model uses none
+                run = Run(prompt, _auto=True)
+                run.t0 = t0
+                _open[id(run)] = run
             if run is None:
                 return None
             for cid, name, args in hist["calls"]:

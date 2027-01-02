@@ -91,6 +91,14 @@ with shiftlens.run(question) as run:          # optional, exact control
   same call repeated). Never sent: tool arguments, tool results, system prompts, or the model's
   text between steps. The hash key is random, made on your computer and kept in
   `~/.shiftlens/run_key`.
+- A question asked with your app's own function tools on offer is a run even when the model
+  answers without using one (a run with zero steps), so a tool the model stops using shows up as
+  a falling share of runs. Tools the provider runs itself (web search, file search, code
+  execution, MCP) do not count as offered, and neither does `tool_choice="none"`; a call with no
+  tools (a title, a summary, a classifier) stays a plain answer. Where this still goes wrong: an
+  app that passes the same `tools=` to its side calls gets those counted as runs; in a chat-style
+  agent, small talk ("thanks") becomes zero-step runs, so a change in how people talk to the bot
+  can look like a tool being used less.
 - A run that never gets a final answer (your app stops after a tool, or the user leaves) is not
   recorded: an empty answer would count as a bad one. It is counted in `shiftlens.stats()`
   (`runs_unfinished`) and one log line says so. Automatic runs with no model call for 10 minutes

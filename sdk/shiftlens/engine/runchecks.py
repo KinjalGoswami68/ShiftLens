@@ -12,18 +12,28 @@ Signals (kind, tool):
                  DROP_RATIO of that share, or in DROP_MIN_DECREASE fewer of the runs (Fisher's exact
                  test, one-sided, over tools)
   tool_new       a tool no normal run used appears in at least NEW_MIN_RUNS runs (Fisher)
-  more_steps     steps per run went up by at least STEPS_MIN_INCREASE on average
-                 (Mann-Whitney U, one-sided, normal approximation with ties)
+  more_steps     steps per run went up on average by at least STEPS_MIN_INCREASE and by at least
+                 STEPS_MIN_SPREAD times the bot's own normal spread (standard deviation of steps
+                 per run in the normal runs), so a bot whose step counts vary a lot needs a bigger
+                 rise (Mann-Whitney U, one-sided, normal approximation with ties)
   loop           more runs call one tool with the same arguments LOOP_REPEAT+ times (Fisher; at
                  least LOOP_MIN_INCREASE more of the runs); a retry right after the same call
                  failed is not counted, so a failing tool shows as failures_up, not as a loop
   failures_up    more runs have a failed step of a tool (Fisher per tool; at least
-                 FAIL_MIN_INCREASE more of the runs that use that tool)
+                 FAIL_MIN_INCREASE more of the runs that use that tool; only tools that FAIL_MIN_RUNS+
+                 normal runs used, so a brand-new tool is reported as tool_new only)
 
 check() returns every candidate with its p-value; signals(found, alpha) keeps the ones below the
 cut-off (alpha is per kind; split over the tools tested for that kind). The cut-offs are chosen
 from measured numbers (scripts/agent_scorecard.py, docs/AGENT_SCORECARD.md), not guessed.
 Nothing here opens an incident.
+
+Two uses, with their own settings (option A, 1 Jan 2027):
+  version check  once per new prompt/model/tools version: its first VERSION_N runs against the runs
+                 before it, cut-off VERSION_ALPHA (one test per change, so it does not pile up)
+  rolling check  every ROLLING_STEP runs: the last ROLLING_N runs against the bot's normal runs,
+                 cut-off ROLLING_ALPHA (it runs about 1000 / ROLLING_STEP times per 1,000 runs, so
+                 its cut-off is stricter)
 """
 from math import erf, exp, lgamma, sqrt
 
@@ -33,11 +43,15 @@ DROP_RATIO = 0.5
 DROP_MIN_DECREASE = 0.20     # as the chatbot version check's RATE_INCREASE
 NEW_MIN_RUNS = 2
 STEPS_MIN_INCREASE = 1.0
+STEPS_MIN_SPREAD = 0.5       # x the standard deviation of steps per run in the normal runs
 LOOP_REPEAT = 3
 LOOP_MIN_INCREASE = 0.10
 FAIL_MIN_INCREASE = 0.15
 FAIL_MIN_RUNS = 5            # runs in the window that use the tool, before its failures are tested
 EXAMPLES = 3                 # example run ids kept per signal
+
+VERSION_N, VERSION_ALPHA = 30, 0.001
+ROLLING_N, ROLLING_ALPHA, ROLLING_STEP = 50, 0.0001, 10
 
 KINDS = ("tool_dropped", "tool_new", "more_steps", "loop", "failures_up")
 
@@ -165,8 +179,10 @@ def check(baseline, window):
     # steps per run
     sw, sb = [r["steps"] for r in win], [r["steps"] for r in base]
     mw, mb = sum(sw) / nw, sum(sb) / nb
+    sd = (sum((x - mb) ** 2 for x in sb) / max(1, nb - 1)) ** 0.5
     out.append({"kind": "more_steps", "tool": None, "p": mann_whitney_more(sw, sb), "tests": 1,
-                "big_enough": mw - mb >= STEPS_MIN_INCREASE, "before": round(mb, 2), "after": round(mw, 2),
+                "big_enough": mw - mb >= max(STEPS_MIN_INCREASE, STEPS_MIN_SPREAD * sd),
+                "before": round(mb, 2), "after": round(mw, 2), "spread": round(sd, 2),
                 "unit": "steps per run (mean)",
                 "examples": [r["id"] for r in sorted(win, key=lambda r: -r["steps"])][:EXAMPLES]})
 
@@ -184,12 +200,14 @@ def check(baseline, window):
         if len(uw) < FAIL_MIN_RUNS:
             continue
         ub = [r for r in base if t in r["tools"]]
+        if len(ub) < FAIL_MIN_RUNS:        # a tool (almost) new to this bot: that is tool_new's signal
+            continue
         fw = sum(1 for r in uw if t in r["failed_tools"])
         fb = sum(1 for r in ub if t in r["failed_tools"])
         rb = fb / len(ub) if ub else 0.0
         fails.append((t, fw, len(uw), fb, len(ub), rb))
     for t, fw, n_uw, fb, n_ub, rb in fails:
-        out.append({"kind": "failures_up", "tool": t, "p": fisher_more(fw, n_uw, fb, n_ub) if n_ub else (1.0 if fw == 0 else 0.0),
+        out.append({"kind": "failures_up", "tool": t, "p": fisher_more(fw, n_uw, fb, n_ub),
                     "tests": len(fails), "big_enough": fw / n_uw - rb >= FAIL_MIN_INCREASE,
                     "before": round(rb, 3), "after": round(fw / n_uw, 3), "unit": "share of its runs with it failing",
                     "examples": _examples(win, lambda r, t=t: t in r["failed_tools"])})

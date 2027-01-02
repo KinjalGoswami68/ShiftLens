@@ -422,6 +422,22 @@ class SqliteStore:
             out.append(run)
         return out
 
+    def run_rows(self, bot_id, limit, older_than_hours=None, before_id=None):
+        """Runs for the run checks, newest first: [{id, created_at, prompt_version, model_version,
+        tools_version, steps}]; only runs at least older_than_hours old, or with an id below before_id."""
+        where, args = ["bot_id = ?"], [int(bot_id)]
+        if older_than_hours is not None:
+            where.append("created_at <= ?")
+            args.append(iso(self._now() - timedelta(hours=float(older_than_hours))))
+        if before_id is not None:             # runs stored before that one (by time, then id)
+            where.append("(created_at, id) < (SELECT created_at, id FROM runs WHERE id = ?)")
+            args.append(int(before_id))
+        rows = self.conn.execute(f"""SELECT id, created_at, prompt_version, model_version, tools_version, steps FROM runs
+                                     WHERE {' AND '.join(where)} ORDER BY created_at DESC, id DESC LIMIT ?""",
+                                 (*args, int(limit))).fetchall()
+        return [{"id": r[0], "created_at": parse(r[1]), "prompt_version": r[2], "model_version": r[3],
+                 "tools_version": r[4], "steps": json.loads(r[5] or "[]")} for r in rows]
+
     def count_runs(self, bot_id):
         return self.conn.execute("SELECT count(*) FROM runs WHERE bot_id = ?", (int(bot_id),)).fetchone()[0]
 
