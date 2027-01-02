@@ -42,7 +42,8 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Install the newest client libraries
-        run: python -m pip install -q --upgrade openai groq anthropic openai-agents langchain-core langgraph
+        # numpy: the agent parity test replays runs through the local engine (run watch), which needs it
+        run: python -m pip install -q --upgrade openai groq anthropic openai-agents langchain-core langgraph numpy
       - name: Versions under test
         run: |
           v=$(python -c "import openai, groq, anthropic, importlib.metadata as m; print(f'openai {openai.__version__}, groq {groq.__version__}, anthropic {anthropic.__version__}, openai-agents {m.version(\"openai-agents\")}, langchain-core {m.version(\"langchain-core\")}, langgraph {m.version(\"langgraph\")}')")
