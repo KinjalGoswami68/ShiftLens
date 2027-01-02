@@ -65,6 +65,12 @@ PROFILES = {
     "20 a day: 300 runs (15 days)": (300, 72, 72),
     "new bot: 40 runs over 3 h": (40, 5, 1),
 }
+# the learning rule: each candidate measured at exactly that point, for a fast bot, and for a slow one
+RULES = {
+    f"{200} runs and 12 h (shipped)": ("200 runs over 12 h", "600 runs over 12 h", "20 a day: 200 runs (10 days)"),
+    f"{300} runs and 24 h (measured, not picked)": ("300 runs over 1 day", "900 runs over 24 h", "20 a day: 300 runs (15 days)"),
+}
+SHAPES = ("exactly at the rule", "fast bot", "slow bot")
 OTHER_PROFILES = ("300 runs over 1 day", "300 runs over 7 days", "new bot: 40 runs over 3 h")
 SHIPPED_CASES = {"tool_dropped": "dropped_tool", "loop": "loop", "tool_new": "new_tool"}
 NOT_SHIPPED = ("failure_jump", "tool_definition_change", "wrong_tool", "more_steps")
@@ -299,8 +305,22 @@ def write_md(summary, args):
          "**Setting (frozen):** " + setting_text(), "",
          f"**Learning:** the version check starts once a bot has {rc.MIN_BASELINE_RUNS} runs over {MIN_HOURS} clock "
          f"hours; the everyday (rolling) check starts at **{runwatch.LEARN_RUNS} runs and {runwatch.LEARN_HOURS} hours "
-         "since the first run**, the rule measured below (\"the rule exactly\", and a fast and a slow bot). Until then "
-         "the status says so:", ""] + [f"- {t}" for t in status_examples()] + [""]
+         "since the first run**. Until then the status says so:", ""] + [f"- {t}" for t in status_examples()] + [""]
+    L += ["## The learning rule", "",
+          "Each rule measured at exactly the point it is met (the change starts there), for a fast bot (3 times the "
+          "runs in the same hours) and for a bot with 20 runs a day. Caught out of "
+          f"{args.shipped_seeds}, incidents through the pipeline; each cell is volt / travel / helpdesk. The stricter "
+          "rule gains a little on most rows, does not fix the weakest (a dropped tool on travel), and makes a bot with "
+          "20 runs a day wait 15 days instead of 10, so it was not picked.", "",
+          "| rule | history | " + " | ".join(SHIPPED_CASES.values()) + " |", "|---|---|" + "---|" * len(SHIPPED_CASES)]
+    for rule, profiles in RULES.items():
+        for shape, prof in zip(SHAPES, profiles):
+            row = []
+            for case in SHIPPED_CASES.values():
+                row.append(" / ".join(str(summary[a]["cells"][(case, prof)]["caught"]) if (case, prof) in summary[a]["cells"]
+                                      else "-" for a in agents))
+            L.append(f"| {rule} | {shape}: {prof} | " + " | ".join(row) + " |")
+    L.append("")
 
     # summary: every check, 1 day of history
     L += ["## Summary (300 runs of history over 1 day)", "",
@@ -342,6 +362,9 @@ def write_md(summary, args):
           "agent. " + TIDY, ""]
 
     L += ["## Misses (read these)", "",
+          "- **A dropped tool on an agent whose runs vary** (travel) is caught in about 2 of 3 to 9 of 10 cases "
+          "depending on the history (20 to 27 of 30 below); the other shipped checks are caught in 24 of 30 or more "
+          "once the bot has learned.",
           "- **Failure jump, tool definition change, wrong tool, more steps** do not open incidents. Each held on some "
           "agents and failed on others (tables below): failure jump and tool definition change miss when the tool is "
           "used in a minority of runs (helpdesk); wrong tool and more steps miss on agents whose runs vary a lot "
@@ -351,7 +374,7 @@ def write_md(summary, args):
           "are not checked at all until then.",
           f"- **Rarely used tools**: a tool used in less than {rc.DROP_MIN_SHARE:.0%} of runs is not checked for "
           "being dropped, on purpose; a rarely used tool's failures are not checked at all now.",
-          f"- **Slow bots** (the \"20 runs a day\" column): the everyday check starts after about "
+          f"- **Slow bots** (the \"20 a day\" columns): the everyday check starts after about "
           f"{runwatch.LEARN_RUNS // 20} days; a change takes days to show; its runs join the normal runs after "
           f"{runwatch.ROLLING_DELAY_H} hours (only a few runs at this pace), so a change not caught in its first few "
           "checks becomes normal and is not caught at all. An incident closes after "

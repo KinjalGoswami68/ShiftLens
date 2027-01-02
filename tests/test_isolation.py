@@ -117,7 +117,7 @@ class Base(unittest.TestCase):
             cur.execute(f"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO {r}")
         conn.close()
         self.db.create_tables()
-        self.main._cache.clear(); self.main._webhooks.clear()
+        self.main._cache.clear(); self.main._webhooks.clear(); self.main._runs_summary.clear()
         for lim in (self.main._me_bad_token, self.main._me_user_limit, self.main._claim_limit,
                     self.main._key_change_lim, self.main._ask_visitor_limit, self.main._admin_fail_limit):
             lim.hits.clear()
@@ -352,6 +352,7 @@ class KeyRoutes(Base):
             cur.execute("SELECT company_id, output_id IS NOT NULL FROM agent_runs WHERE request_id = 'A-run-new'")
             self.assertEqual(cur.fetchall(), [(self.bots["A"], True)])
         self.check("bot key", "GET", f"/runs/{r.json()['run']['id']}", "bot key of A (its new run)", k, {200})
+        self.main._runs_summary.clear()                      # the summary is kept 5 minutes; this run is new
         listed = self.check("bot key", "GET", "/runs", "bot key of A (new run listed with its question)", k, {200})
         row = next(x for x in listed.json()["runs"] if x["request_id"] == "A-run-new")
         self.assertEqual(row["question"], "where is order 5?"); self.assertIsInstance(row["flagged"], bool)

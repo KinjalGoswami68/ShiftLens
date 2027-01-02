@@ -52,7 +52,7 @@ jobs:
         # failing test names also become annotations, readable on the run page without the log
         run: |
           mkdir -p test-results
-          python -m unittest discover -s tests -t . -v > test-results/unittest.txt 2>&1; st=$?
+          st=0; python -m unittest discover -s tests -t . -v > test-results/unittest.txt 2>&1 || st=$?   # not "; st=$?": the step runs under bash -e
           # checked before anything is printed: the output would carry the dump into this public log
           if grep -qF "$SHIFTLENS_ENV_CANARY" test-results/unittest.txt; then
             echo "::error title=Environment printed::a test printed the process environment; output withheld from the log"
