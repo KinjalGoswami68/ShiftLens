@@ -789,12 +789,15 @@ def get_run(conn, company_id, run_id):
     return out
 
 
-def run_rows(conn, company_id, limit, cutoff=None, before_id=None):
+def run_rows(conn, company_id, limit, cutoff=None, before_id=None, since=None):
     """Runs for the run checks (sdk/shiftlens/engine/runwatch.py), newest first, same shape as the
     local store's run_rows: [{id, created_at, prompt_version, model_version, tools_version, steps}].
-    Only runs created at or before `cutoff`, or stored before run `before_id` (by time, then id).
-    Uses agent_runs_company_time_idx."""
+    Only runs created at or before `cutoff`, at or after `since`, or stored before run `before_id`
+    (by time, then id). Uses agent_runs_company_time_idx."""
     where, args = ["company_id = %s"], [int(company_id)]
+    if since is not None:
+        where.append("created_at >= %s")
+        args.append(since)
     if cutoff is not None:
         where.append("created_at <= %s")
         args.append(cutoff)

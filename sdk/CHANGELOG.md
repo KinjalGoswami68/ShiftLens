@@ -19,6 +19,11 @@
 - `shiftlens init [PATH]`: finds the AI libraries a project uses, prints the lines to add, and
   offers to add them (diff shown, asked per file), to connect alerts and to run the demo.
 - `shiftlens runs` and `shiftlens run N`: a local bot's agent runs in the terminal.
+- Agent incidents: a tool dropped, a new tool, or the same call repeated 3+ times in more runs
+  than usual opens (or joins) the bot's incident, SEV2, once the bot has 200 runs over 12 hours
+  (a new prompt, model or tools version is compared from 30 runs). A lasting change opens one
+  incident, not one per check. Such an incident has no investigation note (it reads answers).
+  `shiftlens runs` shows the learning progress and the last 24 hours as counts per tool.
 
 ## 0.4.0
 

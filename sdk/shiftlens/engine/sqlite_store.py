@@ -422,10 +422,14 @@ class SqliteStore:
             out.append(run)
         return out
 
-    def run_rows(self, bot_id, limit, older_than_hours=None, before_id=None):
+    def run_rows(self, bot_id, limit, older_than_hours=None, before_id=None, since=None):
         """Runs for the run checks, newest first: [{id, created_at, prompt_version, model_version,
-        tools_version, steps}]; only runs at least older_than_hours old, or with an id below before_id."""
+        tools_version, steps}]; only runs at least older_than_hours old, stored before run before_id,
+        or created at or after `since`."""
         where, args = ["bot_id = ?"], [int(bot_id)]
+        if since is not None:
+            where.append("created_at >= ?")
+            args.append(iso(since))
         if older_than_hours is not None:
             where.append("created_at <= ?")
             args.append(iso(self._now() - timedelta(hours=float(older_than_hours))))

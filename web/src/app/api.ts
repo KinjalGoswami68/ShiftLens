@@ -123,6 +123,14 @@ export interface RunSummary {
   model_calls: number; steps_count: number; failed_steps: number; max_repeat: number; duration_ms: number | null;
   tools: string[]; question?: string | null; flagged?: boolean;
 }
+/** Phase 53: what the agent checks can do for this bot yet, and the last 24 hours as counts
+ *  (no test, no alert: "counts, not checks"). `lines` are the same words `shiftlens runs` prints. */
+export interface AgentChecks {
+  state: "no runs" | "learning" | "ready"; runs: number; runs_needed: number; hours: number; hours_needed: number;
+  version_check: boolean; checks: string[]; text: string;
+}
+export interface RunObservations { hours: number; runs: number; usual_runs: number; min_runs: number; note: string; lines: string[] }
+export interface RunsList { company: string; runs: RunSummary[]; agent_checks?: AgentChecks; observations?: RunObservations }
 export interface RunDetail extends RunSummary {
   steps: RunStep[]; question: string | null; answer: string | null; quality_flags: string[];
   distance: number | null; flagged: boolean;

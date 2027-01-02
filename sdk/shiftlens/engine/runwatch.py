@@ -20,7 +20,7 @@ kind and tool starts a new episode only if the same kind and tool did not fire w
 EPISODE_RUNS runs (every firing is stored as an `agent_run` alert, so this survives a restart): a
 change that lasts keeps an open incident open, and never opens a second one.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from . import runchecks as rc
 from .learning import MIN_HOURS, ROLLING_DELAY_H, distinct_hours
@@ -174,3 +174,72 @@ def status_text(st):
                else f"version changes are checked from {rc.MIN_BASELINE_RUNS} runs over {MIN_HOURS} hours")
     return (f"Agent checks: still learning ({min(st['runs'], st['runs_needed'])} of {st['runs_needed']} runs, "
             f"{hours} of {st['hours_needed']} hours); {version}.")
+
+
+# ---- observations (owner's decision, 2 Jan 2027): counts for the Runs page and `shiftlens runs` ----
+# No test, no alert, no incident, nothing in red: what the runs of the last OBS_HOURS did, next to
+# the OBS_USUAL runs before them. A tool's rates are shown only once OBS_MIN_RUNS runs used it.
+OBS_HOURS, OBS_MAX, OBS_USUAL, OBS_MIN_RUNS = 24, 2000, 300, 10
+NOTE_COUNTS = "Counts, not checks: small differences can be chance."
+
+
+def _mean_sd(v):
+    if not v:
+        return None, None
+    m = sum(v) / len(v)
+    return round(m, 1), round((sum((x - m) ** 2 for x in v) / max(1, len(v) - 1)) ** 0.5, 1)
+
+
+def observations(store, bot_id, now=None):
+    """Per tool: runs that used it and runs where it failed, in the last OBS_HOURS hours and in the
+    OBS_USUAL runs before that; steps per run. Counts only (see NOTE_COUNTS)."""
+    now = now or datetime.now(timezone.utc)
+    recent = [rc.facts(r) for r in store.run_rows(bot_id, OBS_MAX, since=now - timedelta(hours=OBS_HOURS))]
+    usual = [rc.facts(r) for r in store.run_rows(bot_id, OBS_USUAL, older_than_hours=OBS_HOURS)]
+
+    def counts(fs, t):
+        used = [f for f in fs if t in f["tools"]]
+        return len(used), sum(1 for f in used if t in f["failed_tools"])
+    tools = []
+    for t in sorted(set().union(set(), *(f["tools"] for f in recent + usual))):
+        k, fk = counts(recent, t)
+        ku, fku = counts(usual, t)
+        tools.append({"tool": t, "runs": k, "failed": fk, "usual_runs": ku, "usual_failed": fku})
+    tools.sort(key=lambda x: (-x["runs"], -x["usual_runs"], x["tool"]))
+    m, sd = _mean_sd([f["steps"] for f in recent])
+    um, usd = _mean_sd([f["steps"] for f in usual])
+    return {"hours": OBS_HOURS, "runs": len(recent), "capped": len(recent) >= OBS_MAX, "usual_runs": len(usual),
+            "min_runs": OBS_MIN_RUNS, "tools": tools,
+            "steps": {"mean": m, "spread": sd, "usual_mean": um, "usual_spread": usd}, "note": NOTE_COUNTS}
+
+
+def _of(k, n, rate, noun=""):
+    return f"{k} of {n}{' ' + noun if noun else ''}" + (f" ({k / n:.0%})" if rate and n else "")
+
+
+def observation_lines(obs):
+    """Plain lines, the same words in the terminal and on the Runs page."""
+    n, nu = obs["runs"], obs["usual_runs"]
+    if not n and not nu:
+        return []
+    head = (f"Last {obs['hours']} hours: {n} run{'s' if n != 1 else ''}"
+            + (f" (the latest {n})" if obs["capped"] else "")
+            + (f"; usually = the {nu} runs before that." if nu else "; nothing earlier to compare with yet."))
+    out = [head]
+    for t in obs["tools"]:
+        enough = t["runs"] >= obs["min_runs"]
+        line = f"{t['tool']}: used in {_of(t['runs'], n, enough, 'runs')}" if n else f"{t['tool']}: not used"
+        if t["runs"]:
+            line += f", failed in {_of(t['failed'], t['runs'], enough)}"
+        if nu:
+            u_enough = t["usual_runs"] >= obs["min_runs"]
+            line += f"; usually {_of(t['usual_runs'], nu, u_enough, 'runs')}"
+            if t["usual_runs"]:
+                line += f", failed in {_of(t['usual_failed'], t['usual_runs'], u_enough)}"
+        out.append(line + ".")
+    st = obs["steps"]
+    if st["mean"] is not None:
+        out.append(f"Steps per run: {st['mean']} on average (spread {st['spread']})"
+                   + (f"; usually {st['usual_mean']} (spread {st['usual_spread']})." if st["usual_mean"] is not None else "."))
+    out.append(obs["note"])
+    return out

@@ -61,6 +61,10 @@ jobs:
           tail -n 60 test-results/unittest.txt
           grep -E "^(FAIL|ERROR): " test-results/unittest.txt | sed 's/^/::error title=Failed test::/' || true
           grep -E -A 12 "^(FAIL|ERROR): " test-results/unittest.txt | grep -E "Error|assert" | head -n 20 | sed 's/^/::error title=Failure detail::/' || true
+          if [ "$st" != 0 ]; then    # a failure without a FAIL/ERROR line (a crash): the summary and the last lines
+            grep -E "^(Ran |OK|FAILED)" test-results/unittest.txt | sed 's/^/::error title=unittest summary::/' || true
+            tail -n 8 test-results/unittest.txt | cut -c1-300 | sed 's/^/::error title=Last lines::/'
+          fi
           exit $st
 
       - name: Isolation result table

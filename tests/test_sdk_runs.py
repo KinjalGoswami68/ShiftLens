@@ -433,6 +433,11 @@ class LocalMode(unittest.TestCase):
         self.assertLess(text.index("Is the Pixel 9 in stock?"), text.index("Where is order A1?"))   # newest first
         self.assertIn("3 failed, same call x3", text)
         self.assertIn("[check_stock]", text)
+        self.assertIn("Agent checks: still learning (2 of 200 runs", text)          # phase 53: status and counts
+        self.assertIn("What the tools did:", text)
+        self.assertRegex(text, r"check_stock: (used in 1 of 2 runs, failed in 1 of 1|not used; usually 1 of 2 runs, failed in 1 of 1)")
+        self.assertNotIn("%", text)                                                # 1 run: too few for a rate
+        self.assertIn("Counts, not checks: small differences can be chance.", text)
         code, text = self.cli("runs", "--failed")
         self.assertNotIn("Where is order A1?", text)
         code, text = self.cli("run", "2")

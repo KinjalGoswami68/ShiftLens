@@ -615,7 +615,15 @@ def cmd_runs(args):
                 "model asks for a tool (or inside shiftlens.run(...)); plain answers are listed by shiftlens local status.")
             return
         total = L.store.count_runs(L.bot_id)
+        try:                                  # the agent checks' status and the counts (phase 53)
+            from .engine import runwatch
+            status = runwatch.status_text(runwatch.status(L.store, L.bot_id))
+            counts = runwatch.observation_lines(runwatch.observations(L.store, L.bot_id))
+        except ImportError:                   # without shiftlens[local]: the list alone
+            status, counts = None, []
         out(f'Agent runs for "{name}" (newest first, times in this computer\'s time zone):')
+        if status:
+            out(status)
         out()
         for r in runs:
             mark = _run_mark(r)
@@ -625,6 +633,11 @@ def cmd_runs(args):
             out(f"         {(r.get('question') or '-')[:90]}" + (f"   [{tools}]" if tools else ""))
         if not args.failed and total > len(runs):
             out(f"\n  ...and {total - len(runs)} older. Show more with --last {total}.")
+        if counts and not args.failed:
+            out()
+            out("What the tools did:")
+            for line in counts:
+                out(f"  {line}")
         out()
         out(f"Details: shiftlens run {runs[0]['id']}" + (f' "{name}"' if len(bots()) > 1 else ""))
     finally:

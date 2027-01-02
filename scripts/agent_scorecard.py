@@ -58,9 +58,11 @@ AFTER = 100
 PROFILES = {
     "300 runs over 1 day": (300, 5, 1),
     "300 runs over 7 days": (300, 34, 1),
-    "the rule exactly: 200 runs over 12 h": (200, 720 / 199, 1),
-    "fast bot: 600 runs over 12 h": (600, 720 / 599, 1),
-    "20 runs a day: 200 runs over 10 days": (200, 72, 72),
+    "200 runs over 12 h": (200, 720 / 199, 1),
+    "600 runs over 12 h": (600, 720 / 599, 1),
+    "900 runs over 24 h": (900, 1440 / 899, 1),
+    "20 a day: 200 runs (10 days)": (200, 72, 72),
+    "20 a day: 300 runs (15 days)": (300, 72, 72),
     "new bot: 40 runs over 3 h": (40, 5, 1),
 }
 OTHER_PROFILES = ("300 runs over 1 day", "300 runs over 7 days", "new bot: 40 runs over 3 h")
@@ -279,7 +281,7 @@ def status_examples():
 
 
 def write_md(summary, args):
-    agents = list(summary)
+    agents = [a for a in agent_sim.AGENTS if a in summary]
     one_day = "300 runs over 1 day"
     L = ["# Agent scorecard", "",
          "Scripted agent runs, no AI calls (`scripts/agent_sim.py`, through the real SDK run recorder), replayed "

@@ -355,6 +355,10 @@ class KeyRoutes(Base):
         listed = self.check("bot key", "GET", "/runs", "bot key of A (new run listed with its question)", k, {200})
         row = next(x for x in listed.json()["runs"] if x["request_id"] == "A-run-new")
         self.assertEqual(row["question"], "where is order 5?"); self.assertIsInstance(row["flagged"], bool)
+        body = listed.json()                                  # phase 53: status and counts, A's runs only
+        self.assertTrue(body["agent_checks"]["text"].startswith("Agent checks: still learning (2 of 200 runs"))
+        self.assertEqual(body["observations"]["runs"] + body["observations"]["usual_runs"], 2)
+        self.assertNotIn(SECRET_B, json.dumps(body))
         self.check("bot key", "POST", "/ingest", "bot key of A (stores to A only)", k, {200},
                    {"prompt": "hello", "response": "hi", "request_id": "A-new"})
         self.check("bot key", "DELETE", "/company", "bot key of A (deletes A only)", k, {200})

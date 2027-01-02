@@ -817,9 +817,29 @@ def post_run(data: RunBody, x_api_key: Optional[str] = Header(None)):
     return _ingest_core(company, answer, after_save=store, after_run=watch)
 
 
+RUNS_SUMMARY_S = 300
+_runs_summary = {}          # company id -> (monotonic time, summary): the Runs page refreshes every minute
+
+
+def _agent_summary(conn, company_id):
+    """The agent checks' status and the last 24 hours' counts (phase 53), kept RUNS_SUMMARY_S per bot."""
+    hit = _runs_summary.get(company_id)
+    if hit and time.monotonic() - hit[0] < RUNS_SUMMARY_S:
+        return hit[1]
+    store = PgStore(conn)
+    st = runwatch.status(store, company_id)
+    obs = runwatch.observations(store, company_id)
+    out = {"agent_checks": {**st, "text": runwatch.status_text(st)},
+           "observations": {**obs, "lines": runwatch.observation_lines(obs)}}
+    _runs_summary[company_id] = (time.monotonic(), out)
+    return out
+
+
 def _runs_for(company, limit):
     with connection(scope=company.get("_scope")) as conn:
-        return {"company": company["company_name"], "runs": list_runs(conn, company["id"], max(1, min(int(limit), 200)))}
+        runs = list_runs(conn, company["id"], max(1, min(int(limit), 200)))
+        extra = _agent_summary(conn, company["id"]) if runs else {}
+    return {"company": company["company_name"], "runs": runs, **extra}
 
 
 def _run_for(company, run_id):

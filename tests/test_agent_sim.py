@@ -160,6 +160,32 @@ class Tests(unittest.TestCase):
         self.assertEqual(runwatch.status_text(runwatch.status(store, bot, clock["t"])),
                          "Agent checks: on (tool dropped, new tool, repeated calls).")
 
+    def test_observations_are_counts_with_rates_only_from_10_runs(self):
+        from datetime import timedelta
+        from shiftlens.engine import runwatch
+        from shiftlens.engine.sqlite_store import SqliteStore
+        t0 = agent_scorecard.START
+        clock = {"t": t0}
+        store = SqliteStore(":memory:", clock=lambda: clock["t"], log=lambda *a: None)
+        bot = store.create_bot("b")
+        def put(i, steps):
+            store.save_run(bot, None, {"request_id": f"r{i}", "steps": steps})
+        for i in range(40):                                    # the day before: search always, rarely failing
+            clock["t"] = t0 + timedelta(minutes=10 * i)
+            put(i, [{"tool": "search", "ok": i % 20 != 0}])
+        for i in range(12):                                    # the last 24 hours: 12 searches, 5 failed; 3 tickets
+            clock["t"] = t0 + timedelta(hours=30, minutes=10 * i)
+            put(100 + i, [{"tool": "search", "ok": i >= 5}] + ([{"tool": "ticket", "ok": True}] if i < 3 else []))
+        obs = runwatch.observations(store, bot, clock["t"])
+        self.assertEqual((obs["runs"], obs["usual_runs"]), (12, 40))
+        lines = runwatch.observation_lines(obs)
+        self.assertEqual(lines[0], "Last 24 hours: 12 runs; usually = the 40 runs before that.")
+        self.assertEqual(lines[1], "search: used in 12 of 12 runs (100%), failed in 5 of 12 (42%); "
+                                   "usually 40 of 40 runs (100%), failed in 2 of 40 (5%).")
+        self.assertEqual(lines[2], "ticket: used in 3 of 12 runs, failed in 0 of 3; usually 0 of 40 runs.")   # under 10: no rate
+        self.assertEqual(lines[-1], "Counts, not checks: small differences can be chance.")
+        store.conn.close()
+
     def test_runwatch_time_rules(self):
         """Runs younger than the delay are not normal runs yet; the version check needs a full group."""
         from datetime import timedelta

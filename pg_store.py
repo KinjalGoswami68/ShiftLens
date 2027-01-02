@@ -54,13 +54,13 @@ class PgStore:
         return database.window_counts(self.conn, bot_id)
 
     # agent runs (phase 53): what shiftlens.engine.runwatch reads
-    def run_rows(self, bot_id, limit, older_than_hours=None, before_id=None):
+    def run_rows(self, bot_id, limit, older_than_hours=None, before_id=None, since=None):
         cutoff = None
         if older_than_hours is not None:
             from datetime import datetime, timedelta, timezone
             now = self.clock() if self.clock else datetime.now(timezone.utc)
             cutoff = now - timedelta(hours=float(older_than_hours))
-        return database.run_rows(self.conn, bot_id, limit, cutoff=cutoff, before_id=before_id)
+        return database.run_rows(self.conn, bot_id, limit, cutoff=cutoff, before_id=before_id, since=since)
 
     def run_span(self, bot_id):
         return database.run_span(self.conn, bot_id)

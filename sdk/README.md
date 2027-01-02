@@ -110,6 +110,15 @@ with shiftlens.run(question) as run:          # optional, exact control
 - Example with a fake model: `examples/fake_agent_run.py`.
 - See them: `shiftlens runs` lists a local bot's runs (newest first, with failed steps, repeated
   calls and flagged answers marked) and `shiftlens run N` shows one run step by step.
+- What opens an incident: a tool the bot used in 20% or more of its runs being used far less, a
+  tool it never used before, and the same call repeated 3 or more times in more runs than usual.
+  Each joins the bot's incident as one line that names a few run ids (SEV2). These checks start
+  once the bot has 200 runs and its first run is 12 hours old; before that `shiftlens runs` says
+  "still learning (83 of 200 runs, 5 of 12 hours)", and a new prompt, model or tools version is
+  already compared with the runs before it (from 30 runs over 2 hours; weak this early). Failure
+  rates, a tool swapped for another, and more steps per run are not checks: `shiftlens runs`
+  shows them as counts for the last 24 hours next to the runs before ("counts, not checks"). What
+  is caught and missed, on scripted agents: docs/AGENT_SCORECARD.md in the repository.
 - OpenAI Agents SDK (`openai-agents`): `auto()` adds a tracing processor with
   `add_trace_processor` (yours stay as they are), so every `Runner.run`, `run_sync` and
   `run_streamed` is one run: function tools and handoffs are its steps (a tool that raised is

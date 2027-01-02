@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { paths, useApi, type RunSummary } from "../api";
+import { paths, useApi, type RunObservations, type RunSummary, type RunsList } from "../api";
 import { exact, when } from "../format";
 import { href } from "../router";
-import { CodeBlock, EmptyState, Load, PageTitle, RunStatusBadge } from "../components/ui";
+import { Card, CodeBlock, EmptyState, Load, PageTitle, RunStatusBadge } from "../components/ui";
 
 export const seconds = (ms: number | null | undefined) =>
   ms === null || ms === undefined ? "-" : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
@@ -39,6 +39,23 @@ function Row({ r }: { r: RunSummary }) {
   );
 }
 
+/** The last 24 hours as counts, in the same words as `shiftlens runs`. Nothing here is a verdict:
+ *  no colour, no "needs a look"; a tool's rates appear only once 10 runs used it (owner's rule). */
+function ToolCounts({ o }: { o: RunObservations }) {
+  if (o.lines.length === 0) return null;
+  const [head, ...rest] = o.lines;
+  const note = rest.pop();
+  return (
+    <Card title="What the tools did" className="mt-6">
+      <p className="text-sm text-muted m-0 mb-3">{head}</p>
+      <ul className="m-0 p-0 list-none space-y-1.5 text-sm text-text">
+        {rest.map(l => <li key={l} className="num min-w-0 break-words">{l}</li>)}
+      </ul>
+      <p className="text-xs text-subtle m-0 mt-4">{note}</p>
+    </Card>
+  );
+}
+
 const EXAMPLE = `import shiftlens
 shiftlens.auto(prompt_version="v1")   # tool calls become runs by themselves
 
@@ -48,7 +65,7 @@ with shiftlens.run(question) as run:
     run.answer(text)`;
 
 export default function Runs() {
-  const list = useApi<{ company: string; runs: RunSummary[] }>(paths.runs());
+  const list = useApi<RunsList>(paths.runs());
   const [onlyProblems, setOnlyProblems] = useState(false);
   useEffect(() => {                                   // quiet refresh every minute
     const t = setInterval(() => list.reload(true), 60_000);
@@ -72,6 +89,7 @@ export default function Runs() {
           const problems = d.runs.filter(needsLook).length;
           return (
             <>
+              {d.agent_checks && <p className="text-sm text-muted m-0 mb-3">{d.agent_checks.text}</p>}
               <div className="flex flex-wrap items-center gap-x-4 gap-y-2 mb-4 text-sm text-muted">
                 <span>{plural(d.runs.length, "run")}, newest first{problems ? `; ${problems} need a look` : ""}.</span>
                 <label className="inline-flex items-center gap-2 cursor-pointer ml-auto">
@@ -89,6 +107,7 @@ export default function Runs() {
                   {shown.map(r => <div role="listitem" key={r.id}><Row r={r} /></div>)}
                 </div>
               )}
+              {d.observations && <ToolCounts o={d.observations} />}
             </>
           );
         }}
