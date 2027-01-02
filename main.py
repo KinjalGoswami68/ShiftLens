@@ -106,6 +106,7 @@ import alerts as alert_send
 import _engine_path  # noqa: F401  (sdk/shiftlens/engine)
 from shiftlens.engine import pipeline as engine
 from shiftlens.engine import messages as engine_messages
+from shiftlens.engine import runwatch
 from pg_store import PgStore
 import safe_webhook
 import auth
@@ -680,7 +681,7 @@ def ingest(
     return _ingest_core(_authenticate(x_api_key), data)
 
 
-def _ingest_core(company, data, after_save=None):
+def _ingest_core(company, data, after_save=None, after_run=None):
     """One answer, after the key check: store, detect, incident. `after_save(conn, output_id)`
     runs inside the same transaction once the answer is stored (POST /runs stores the run
     there); its result is returned under "run"."""
@@ -694,7 +695,8 @@ def _ingest_core(company, data, after_save=None):
     with connection() as conn:
         r = engine.process_answer(PgStore(conn), company_id, prompt, response, meta, (prompt_vector, response_vector),
                                   quality_score=quality, on_ready=_on_ready, log=_log,
-                                  after_save=(lambda output_id: after_save(conn, output_id)) if after_save else None)
+                                  after_save=(lambda output_id: after_save(conn, output_id)) if after_save else None,
+                                  after_run=(lambda now: after_run(conn, now)) if after_run else None)
     # <- transaction committed and connection closed here
     if r["duplicate"]:      # a client retry with the same request_id: already stored, do nothing
         return {"status": "duplicate", "request_id": meta["request_id"],
@@ -713,11 +715,12 @@ def _ingest_core(company, data, after_save=None):
         munito_coverage.submit(output_id, company_id, prompt, response, data.context)
 
     for action in incident_msgs:
-        if action == "open" and ready:
+        if action == "open" and engine_messages.opening_note(incident, ready) is None:
             _schedule_investigation(company_id, company["company_name"], trigger=version_trigger,
                                     incident=incident)
-        else:   # not ready yet: no baseline to investigate against, the reasons say what is wrong
-            note = engine_messages.NOTE_LEARNING if action == "open" else None
+        else:   # not ready yet (no baseline to investigate against), or agent runs only (no answers
+            # to investigate): the reasons say what is wrong
+            note = engine_messages.opening_note(incident, ready) if action == "open" else None
             _notify(company_id, _incident_text(company["company_name"], incident, action, note=note),
                     _incident_event(company["company_name"], incident, action))
 
@@ -809,7 +812,9 @@ def post_run(data: RunBody, x_api_key: Optional[str] = Header(None)):
     def store(conn, output_id):
         run_id = save_run(conn, company["id"], output_id, run)
         return {"id": run_id, "steps": run["steps_count"], "failed_steps": failed, "max_repeat": repeat}
-    return _ingest_core(company, answer, after_save=store)
+    def watch(conn, now):           # the agent checks (phase 53): after the run is stored, same transaction
+        return runwatch.incident_reasons(PgStore(conn), company["id"], now)
+    return _ingest_core(company, answer, after_save=store, after_run=watch)
 
 
 def _runs_for(company, limit):

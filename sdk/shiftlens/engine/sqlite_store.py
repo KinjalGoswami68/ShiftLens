@@ -441,6 +441,20 @@ class SqliteStore:
     def count_runs(self, bot_id):
         return self.conn.execute("SELECT count(*) FROM runs WHERE bot_id = ?", (int(bot_id),)).fetchone()[0]
 
+    def run_span(self, bot_id):
+        """(number of runs, time of the first run or None)."""
+        n, first = self.conn.execute("SELECT count(*), min(created_at) FROM runs WHERE bot_id = ?", (int(bot_id),)).fetchone()
+        return int(n), (parse(first) if first else None)
+
+    def agent_alert_since(self, bot_id, marker, since=None):
+        """Has an agent_run alert with this [kind:tool] marker been stored at or after `since` (ever, if None)?"""
+        q = "SELECT 1 FROM alerts WHERE bot_id = ? AND alert_type = 'agent_run' AND instr(message, ?) = 1"
+        args = [int(bot_id), marker]
+        if since is not None:
+            q += " AND ts >= ?"
+            args.append(iso(since))
+        return self.conn.execute(q + " LIMIT 1", args).fetchone() is not None
+
     def get_run(self, bot_id, run_id):
         """One run with its steps, question and final answer; None if not this bot's."""
         row = self.conn.execute(f"""SELECT {self._RUN_COLS}, o.prompt, o.response, o.quality_flags, o.similarity, o.is_anomaly

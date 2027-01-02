@@ -8,6 +8,16 @@ from . import incidents
 SEV_LABEL = {1: "SEV1", 2: "SEV2", 3: "SEV3"}
 # An incident that opens before the bot has a baseline: there is nothing to investigate against.
 NOTE_LEARNING = "_No investigation note: the bot is still learning what normal looks like._"
+# An incident opened by agent runs only (phase 53): the investigation reads answers, not runs.
+NOTE_AGENT = "_No investigation note for agent runs: open the run ids above on the Runs page to see each step._"
+
+
+def opening_note(incident, ready):
+    """The note of an 'opened' message that gets no investigation, or None if it gets one."""
+    from .pipeline import agent_only
+    if agent_only(incident):
+        return NOTE_AGENT
+    return None if ready else NOTE_LEARNING
 
 
 def incident_event(company_name, inc, action, result=None, url_template=None):

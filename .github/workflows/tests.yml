@@ -70,29 +70,3 @@ jobs:
           name: isolation-results
           path: test-results/*.md      # isolation table and the webhook blocked-URL table
           if-no-files-found: warn
-
-  agent-scorecard:
-    # three scripted agents through the real run recorder and run watch, simulated clock:
-    # long (several minutes), so it runs beside the unit tests instead of inside their 20 minutes
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-python@v7
-        with:
-          python-version-file: .python-version
-          cache: pip
-
-      - name: Install (exact versions from requirements.txt)
-        run: pip install -r requirements.txt
-
-      - name: Agent scorecard matches the code (three scripted agents, no AI calls)
-        run: |
-          python scripts/agent_scorecard.py > scorecard.txt 2>&1 || { tail -n 30 scorecard.txt; exit 1; }
-          grep "^long quiet" scorecard.txt | sed 's/^/::notice title=Agent scorecard::/'
-          if ! git diff --quiet -- docs/AGENT_SCORECARD.md; then
-            git diff --stat -- docs/AGENT_SCORECARD.md
-            echo "::error title=Agent scorecard::docs/AGENT_SCORECARD.md differs from what the code measures; run python scripts/agent_scorecard.py and commit it"
-            exit 1
-          fi

@@ -178,7 +178,7 @@ class Local:
         """Run up to `limit` queued answers through the pipeline. Returns how many were handled;
         0 also when something needed is missing (the answers stay queued)."""
         try:
-            from .engine import pipeline
+            from .engine import messages, pipeline, runwatch
         except ImportError:
             self.blocked = "deps"
             self._say_once("deps", DEPS_MESSAGE)
@@ -220,11 +220,13 @@ class Local:
                 if prompt:          # an answer without a question cannot be checked: marked done, not stored
                     save_run = (lambda output_id: self.store.save_run(self.bot_id, output_id, {**p, "request_id": meta["request_id"]})) \
                         if is_run else None
+                    agent = (lambda now: runwatch.incident_reasons(self.store, self.bot_id, now)) if is_run else None
                     result = pipeline.process_answer(self.store, self.bot_id, prompt, response, meta, vectors,
-                                                     after_save=save_run, log=lambda *a: None, now=self.clock())
+                                                     after_save=save_run, log=lambda *a: None, now=self.clock(),
+                                                     after_run=agent)
                     for action in result.get("incident_msgs", []):     # none for a duplicate request_id
                         # as the server: 'opened' with a baseline waits for the note; the rest go now
-                        note = action == "open" and result["ready"]
+                        note = action == "open" and messages.opening_note(result["incident"], result["ready"]) is None
                         self._queue(result["incident"], action, investigate=note,
                                     trigger=result["version_trigger"] if note else None,
                                     delay=INVESTIGATION_SETTLE_S if note else 0)
@@ -309,7 +311,7 @@ class Local:
                 if note is None:
                     note = "_No investigation note: no flagged answers in the window._"
             else:
-                note = messages.NOTE_LEARNING
+                note = messages.opening_note(inc, False)
         text = messages.incident_text(self.name, inc, action, note=note)
         event = messages.incident_event(self.name, inc, action, result)
         with self.store.transaction():

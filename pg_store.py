@@ -7,8 +7,9 @@ import database
 
 
 class PgStore:
-    def __init__(self, conn):
+    def __init__(self, conn, clock=None):
         self.conn = conn
+        self.clock = clock          # None: the database's clock (a replay test passes its simulated one)
 
     def output_exists(self, bot_id, request_id):
         return database.output_exists(self.conn, bot_id, request_id)
@@ -51,3 +52,18 @@ class PgStore:
 
     def window_counts(self, bot_id):
         return database.window_counts(self.conn, bot_id)
+
+    # agent runs (phase 53): what shiftlens.engine.runwatch reads
+    def run_rows(self, bot_id, limit, older_than_hours=None, before_id=None):
+        cutoff = None
+        if older_than_hours is not None:
+            from datetime import datetime, timedelta, timezone
+            now = self.clock() if self.clock else datetime.now(timezone.utc)
+            cutoff = now - timedelta(hours=float(older_than_hours))
+        return database.run_rows(self.conn, bot_id, limit, cutoff=cutoff, before_id=before_id)
+
+    def run_span(self, bot_id):
+        return database.run_span(self.conn, bot_id)
+
+    def agent_alert_since(self, bot_id, marker, since=None):
+        return database.agent_alert_since(self.conn, bot_id, marker, since)

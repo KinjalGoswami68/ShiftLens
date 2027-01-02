@@ -138,8 +138,8 @@ def plan(rng, b):
     return q, steps
 
 
-# ---- the held-out agent: a travel desk (different tools, shares and step counts) -----------------
-# Built after the cut-offs were chosen on the Volt agent and never used to choose them.
+# ---- the second agent: a travel desk (different tools, shares and step counts) -------------------
+# Built after the cut-offs were first chosen on Volt; a tuning set since option A (1 Jan 2027).
 #   search    40%  search_flights 1-4 times (other dates, other arguments), 30% also get_fare_rules
 #   booking   20%  search_flights 1-3 times, check_seat_map, hold_booking, take_payment, send_itinerary
 #   change    15%  get_fare_rules, search_flights 0-2 times, 40% hold_booking
@@ -404,7 +404,8 @@ class Recorder:
 def stream(case, seed, before=300, after=100, rec=None, agent="volt"):
     """`before` normal runs, then `after` runs of the case: the payloads the SDK would send, with
     id (position in the stream), the versions, and duration_ms from the scripted step times.
-    agent: "volt" (the cut-offs were chosen on it) or "travel" (held out)."""
+    agent: "volt" or "travel" (the tuning set: the cut-offs were chosen on them) or "helpdesk" (built
+    after the setting was frozen)."""
     plan_fn, normal, cases = AGENTS[agent]
     rng = random.Random(f"{case}:{seed}" if agent == "volt" else f"{agent}:{case}:{seed}")
     own = rec is None

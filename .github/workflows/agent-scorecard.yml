@@ -1,0 +1,76 @@
+# Agent scorecard (phase 53): three scripted agents replayed through the real run watch and incident
+# step on a simulated clock (no AI calls, no secrets). It runs here, not on a laptop: about a million
+# runs. docs/AGENT_SCORECARD.md must match what the code measures; when it does not, the regenerated
+# file is printed as compressed notices (readable from the public API without signing in), and the
+# job fails until it is committed. Public repo: GitHub-hosted runners cost nothing.
+
+name: agent scorecard
+
+on:
+  push:
+    paths:
+      - "sdk/**"
+      - "scripts/agent_sim.py"
+      - "scripts/agent_scorecard.py"
+      - "docs/AGENT_SCORECARD.md"
+      - "requirements.txt"
+      - ".github/workflows/agent-scorecard.yml"
+  pull_request:
+    paths:
+      - "sdk/**"
+      - "scripts/agent_sim.py"
+      - "scripts/agent_scorecard.py"
+      - "docs/AGENT_SCORECARD.md"
+      - "requirements.txt"
+      - ".github/workflows/agent-scorecard.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: agent-scorecard-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  scorecard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+          cache: pip
+
+      - name: Install (exact versions from requirements.txt)
+        run: pip install -r requirements.txt
+
+      - name: Run the scorecard (three scripted agents, no AI calls)
+        id: run
+        run: |
+          python scripts/agent_scorecard.py > scorecard.txt 2>&1 || { tail -n 30 scorecard.txt; exit 1; }
+          tail -n 6 scorecard.txt
+          grep -E "every normal run|^[0-9]+ s$" scorecard.txt | sed 's/^/::notice title=Agent scorecard::/'
+          if git diff --quiet -- docs/AGENT_SCORECARD.md; then echo "differs=no" >> "$GITHUB_OUTPUT"; else echo "differs=yes" >> "$GITHUB_OUTPUT"; fi
+
+      - name: The regenerated file, compressed (only when it differs)
+        if: steps.run.outputs.differs == 'yes'
+        run: |
+          git diff --stat -- docs/AGENT_SCORECARD.md
+          python - <<'PY'
+          import base64, gzip, hashlib, pathlib
+          raw = pathlib.Path("docs/AGENT_SCORECARD.md").read_bytes()
+          b = base64.b64encode(gzip.compress(raw, mtime=0)).decode()
+          parts = [b[i:i + 2500] for i in range(0, len(b), 2500)]
+          print(f"::notice title=AGENT_SCORECARD.md sha256::{hashlib.sha256(raw).hexdigest()} ({len(parts)} parts)")
+          for k, p in enumerate(parts, 1):
+              print(f"::notice title=AGENT_SCORECARD.md part {k} of {len(parts)}::{p}")
+          PY
+
+      - name: The document matches the code
+        if: steps.run.outputs.differs == 'yes'
+        run: |
+          echo "::error title=Agent scorecard::docs/AGENT_SCORECARD.md differs from what the code measures; commit the regenerated file (the notices above)"
+          exit 1

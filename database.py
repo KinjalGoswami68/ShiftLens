@@ -808,29 +808,21 @@ def run_rows(conn, company_id, limit, cutoff=None, before_id=None):
              "steps": r[5] or []} for r in cursor.fetchall()]
 
 
-def count_runs(conn, company_id):
+def run_span(conn, company_id):
+    """(number of runs, time of the first run or None): the agent checks' learning progress."""
     cursor = conn.cursor()
-    cursor.execute("SELECT count(*) FROM agent_runs WHERE company_id = %s", (int(company_id),))
-    return cursor.fetchone()[0]
+    cursor.execute("SELECT count(*), min(created_at) FROM agent_runs WHERE company_id = %s", (int(company_id),))
+    n, first = cursor.fetchone()
+    return int(n), first
 
 
-class AgentRunStore:
-    """What runwatch.after_run reads, over one open connection. cache_key is fixed so the run
-    watch's per-bot cache survives across requests (a new store object per request)."""
-    cache_key = "postgres"
-
-    def __init__(self, conn, clock=None):
-        from datetime import datetime, timezone
-        self.conn = conn
-        self._now = clock or (lambda: datetime.now(timezone.utc))
-
-    def run_rows(self, bot_id, limit, older_than_hours=None, before_id=None):
-        from datetime import timedelta
-        cutoff = None if older_than_hours is None else self._now() - timedelta(hours=float(older_than_hours))
-        return run_rows(self.conn, bot_id, limit, cutoff=cutoff, before_id=before_id)
-
-    def count_runs(self, bot_id):
-        return count_runs(self.conn, bot_id)
+def agent_alert_since(conn, company_id, marker, since=None):
+    """Has an agent_run alert with this [kind:tool] marker been stored at or after `since` (ever, if None)?"""
+    cursor = conn.cursor()
+    cursor.execute("""SELECT 1 FROM alerts WHERE company_id = %s AND alert_type = 'agent_run'
+                      AND strpos(message, %s) = 1 AND (%s::timestamptz IS NULL OR "timestamp" >= %s) LIMIT 1""",
+                   (int(company_id), marker, since, since))
+    return cursor.fetchone() is not None
 
 
 def get_webhook_secret(conn, company_id):

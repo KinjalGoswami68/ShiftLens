@@ -179,10 +179,12 @@ def check_new_version(store, bot_id, meta):
     return None
 
 
-def incident_step(store, bot_id, alarms, signal, quality_only=False, now=None, log=print):
+def incident_step(store, bot_id, alarms, signal, quality_only=False, now=None, log=print, agent=None):
     """Load the bot's current incident, close it if quiet, apply this answer's signal, store
     it. Returns (actions that need a message, incident). quality_only: a bot still learning;
-    only the day-1 quality rates count (M14)."""
+    only the day-1 quality rates count (M14). agent: (reasons, opens) from the run watch
+    (runwatch.incident_reasons): agent reasons count as SEV2, and only open an incident when
+    `opens` (a new episode); otherwise they keep a live incident going."""
     now = now or datetime.now(timezone.utc)
     inc = store.current_incident(bot_id, flap_hours=incidents.FLAP_HOURS)
     msgs = []
@@ -194,6 +196,9 @@ def incident_step(store, bot_id, alarms, signal, quality_only=False, now=None, l
             sev = 3 if reasons else None
         else:
             sev, reasons = incidents.severity_for(window, alarms)
+        agent_reasons, agent_opens = agent or ((), False)
+        if agent_reasons and (agent_opens or inc is not None):
+            reasons, sev = list(reasons) + list(agent_reasons), min(sev or 2, 2)
         inc, more = incidents.step(inc, {"severity": sev, "reasons": reasons}, now)
         actions += more
     for a in actions:
@@ -271,11 +276,13 @@ def fmt_score(score):
 
 
 def process_answer(store, bot_id, prompt, response, meta, vectors, quality_score=None,
-                   after_save=None, on_ready=None, log=print, now=None):
+                   after_save=None, on_ready=None, log=print, now=None, after_run=None):
     """Everything that happens to one answer inside one storage transaction. `meta` already
     has the day-1 flags; `vectors` is (prompt_vector, response_vector), or (None, None) for a
     failed call or an empty answer. Returns a dict; `duplicate` is True for a client retry.
-    `now`: the incident clock (a replay's simulated time); None means the real time, as on the server."""
+    `now`: the incident clock (a replay's simulated time); None means the real time, as on the server.
+    after_run(now): for an agent run, called once after_save has stored the run; returns the run
+    watch's (reasons, opens) (runwatch.incident_reasons), which join this answer's incident step."""
     if store.output_exists(bot_id, meta["request_id"]):
         return {"duplicate": True}
     prompt_vector, response_vector = vectors
@@ -315,6 +322,7 @@ def process_answer(store, bot_id, prompt, response, meta, vectors, quality_score
     if output_id is None:   # lost a race with an identical retry
         is_anomaly = drift_alert = False
     extra = after_save(output_id) if (after_save and output_id is not None) else None
+    agent_reasons, agent_opens = after_run(now) if (after_run and output_id is not None) else ([], False)
 
     # Every alarm is stored for the dashboard (provisional and ready).
     if is_anomaly:
@@ -334,11 +342,22 @@ def process_answer(store, bot_id, prompt, response, meta, vectors, quality_score
         alarms = ({cusum_result["type"]} if drift_alert else set()) | (
             {"version_regression"} if version_trigger else set())
         signal = (is_anomaly or bool(alarms) or meta["is_nonanswer"] or (meta["status"] or "") in HARD_STATUSES
-                  or bool(meta["quality_flags"]))
-        incident_msgs, incident = incident_step(store, bot_id, alarms, signal, log=log, now=now)
-    elif output_id is not None and meta["quality_flags"]:
-        incident_msgs, incident = incident_step(store, bot_id, set(), True, quality_only=True, log=log, now=now)
+                  or bool(meta["quality_flags"]) or bool(agent_reasons))
+        incident_msgs, incident = incident_step(store, bot_id, alarms, signal, log=log, now=now,
+                                                agent=(agent_reasons, agent_opens))
+    elif output_id is not None and (meta["quality_flags"] or agent_reasons):
+        incident_msgs, incident = incident_step(store, bot_id, set(), True, quality_only=True, log=log, now=now,
+                                                agent=(agent_reasons, agent_opens))
 
     return {"duplicate": False, "state": state, "level": level, "ready": ready, "output_id": output_id,
             "distance": distance, "similarity": similarity, "is_anomaly": is_anomaly, "drift_alert": drift_alert,
-            "version_trigger": version_trigger, "incident_msgs": incident_msgs, "incident": incident, "extra": extra}
+            "version_trigger": version_trigger, "incident_msgs": incident_msgs, "incident": incident, "extra": extra,
+            "agent_reasons": agent_reasons}
+
+
+AGENT_PREFIX = "agent runs: "
+
+
+def agent_only(incident):
+    """An incident whose reasons all come from agent runs: no investigation (it reads answers)."""
+    return bool(incident and incident["reasons"]) and all(r.startswith(AGENT_PREFIX) for r in incident["reasons"])

@@ -107,19 +107,58 @@ class Tests(unittest.TestCase):
         self.assertEqual(agent_sim.stream("loop", 1, before=40, after=20)[5]["steps"][0]["tool"], runs[5]["steps"][0]["tool"])
 
     def test_scorecard_replay_on_one_seed(self):
-        """Through the production run path (store + runwatch) with the simulated clock."""
+        """Through the production run path (store, run watch, incident step) with the simulated clock:
+        a quiet stream opens nothing, a loop opens one incident with a loop reason, and at 20 runs a day
+        the same lasting change still makes one incident (the episode rule), not one per firing."""
+        sc = agent_scorecard
         rec = agent_sim.Recorder()
         try:
             quiet = agent_sim.stream("quiet", 1, 300, 100, rec)
             loop = agent_sim.stream("loop", 1, 300, 100, rec)
+            slow = agent_sim.stream("dropped_tool", 3, 200, 100, rec)
         finally:
             rec.close()
-        ts = agent_scorecard.times(300, 100, 5)
-        q = agent_scorecard.score([], [agent_scorecard.incidents(agent_scorecard.replay(quiet, ts))], 300)
-        lp = agent_scorecard.score(agent_sim.CASES["loop"][2], [agent_scorecard.incidents(agent_scorecard.replay(loop, ts))], 300)
-        self.assertEqual(q["false"], 0)
-        self.assertEqual((lp["caught"], lp["false"]), (1, 0))
-        self.assertLessEqual(lp["delay"], 60)
+        _s, joined, opened, msgs = sc.replay(quiet, sc.times(300, 5, 100, 1))
+        self.assertEqual((opened, msgs), ({}, []))
+        _s, joined, opened, msgs = sc.replay(loop, sc.times(300, 5, 100, 1))
+        self.assertEqual(len(opened), 1)
+        self.assertGreaterEqual(min(opened.values()), 300)
+        self.assertIn("loop", {k for _i, _iid, k, _t in joined})
+        self.assertEqual([a for _i, a in msgs][:1], ["open"])
+        signals, joined, opened, msgs = sc.replay(slow, sc.times(200, 72, 100, 72))
+        fired = {i for i, _m, k, _t in signals if k == "tool_dropped"}
+        self.assertGreaterEqual(len(fired), 3)                 # it fires every 10 runs (12 hours apart)...
+        self.assertEqual(len(opened), 1)                       # ...but opens one incident
+        self.assertLessEqual(sum(1 for _i, a in msgs if a == "open"), 1)
+
+    def test_learning_rule_and_status(self):
+        """The everyday check waits for LEARN_RUNS runs and LEARN_HOURS hours; the status says how far."""
+        from datetime import timedelta
+        from shiftlens.engine import runwatch
+        from shiftlens.engine.sqlite_store import SqliteStore
+        clock = {"t": agent_scorecard.START}
+        store = SqliteStore(":memory:", clock=lambda: clock["t"], log=lambda *a: None)
+        bot = store.create_bot("b")
+        runwatch.forget()
+        self.assertEqual(runwatch.status_text(runwatch.status(store, bot, clock["t"])), "Agent checks: no runs yet.")
+        for i in range(83):                                    # 83 runs over about 5 hours
+            clock["t"] = agent_scorecard.START + timedelta(minutes=4 * i)
+            store.save_run(bot, None, {"request_id": f"r{i}", "steps": [{"tool": "search", "ok": True, "args_hash": str(i)}]})
+        st = runwatch.status(store, bot, clock["t"])
+        self.assertEqual((st["state"], st["runs"], st["version_check"]), ("learning", 83, True))
+        self.assertEqual(runwatch.status_text(st), "Agent checks: still learning (83 of 200 runs, 5 of 12 hours); "
+                                                   "version changes are already checked.")
+        few = runwatch.status_text(dict(st, runs=20, hours=14.0, version_check=False))
+        self.assertEqual(few, "Agent checks: still learning (20 of 200 runs, 12 of 12 hours); version changes are "
+                              "checked from 30 runs over 2 hours.")
+        for i in range(83, 260):                               # 260 runs, but under 12 hours: still learning
+            clock["t"] = agent_scorecard.START + timedelta(minutes=2 * i)
+            store.save_run(bot, None, {"request_id": f"r{i}", "steps": [{"tool": "search", "ok": True, "args_hash": str(i)}]})
+        self.assertEqual(runwatch.status(store, bot, clock["t"])["state"], "learning")
+        clock["t"] = agent_scorecard.START + timedelta(hours=12)
+        self.assertEqual(runwatch.status(store, bot, clock["t"])["state"], "ready")
+        self.assertEqual(runwatch.status_text(runwatch.status(store, bot, clock["t"])),
+                         "Agent checks: on (tool dropped, new tool, repeated calls).")
 
     def test_runwatch_time_rules(self):
         """Runs younger than the delay are not normal runs yet; the version check needs a full group."""

@@ -21,8 +21,9 @@ class Runs(unittest.TestCase):
     def setUp(self):
         self.core, self.runs = [], []
 
-        def fake_core(company, data, after_save=None):
+        def fake_core(company, data, after_save=None, after_run=None):
             self.core.append(data)
+            self.watch = after_run
             out = {"status": "ready", "id": 7, "request_id": data.request_id}
             if after_save:
                 out["run"] = after_save("conn", 7)
@@ -50,6 +51,7 @@ class Runs(unittest.TestCase):
         self.assertEqual(run["steps"][0], ["search_orders", True, 120, "exact", "a1"])
         self.assertEqual(run["steps"][3], ["get_refund_policy", None, 80, "guessed", None])
         self.assertEqual((run["tools_version"], run["model_calls"], run["status"]), ("t-3f2a", 3, "ok"))
+        self.assertTrue(callable(self.watch))         # the agent checks run after the run is stored (phase 53)
 
     def test_failed_run_with_empty_answer(self):
         r = self.post(answer="", status="error", steps=[{"tool": "create_ticket", "ok": False}])

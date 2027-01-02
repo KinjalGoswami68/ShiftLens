@@ -290,7 +290,14 @@ class Endpoints(unittest.TestCase):
         self.assertIn("still learning what normal looks like", text)
         self.assertNotIn("daily cap", text)
         src = inspect.getsource(main)
-        self.assertIn('note = engine_messages.NOTE_LEARNING if action == "open" else None', src)
+        self.assertIn('note = engine_messages.opening_note(incident, ready) if action == "open" else None', src)
+        m = main.engine_messages
+        self.assertEqual(m.opening_note(inc, False), m.NOTE_LEARNING)      # not ready: no baseline
+        self.assertIsNone(m.opening_note(inc, True))                        # ready: an investigation runs
+        agent = dict(inc, reasons=["agent runs: search_orders used in 10% of the last 50 runs, usually 80%"])
+        self.assertEqual(m.opening_note(agent, True), m.NOTE_AGENT)         # agent runs only: nothing to investigate
+        both = dict(inc, reasons=agent["reasons"] + ["failed calls: 5 of 6"])
+        self.assertIsNone(m.opening_note(both, True))                       # answers too: investigated as before
 
     def test_digest_and_review_use_the_same_notify(self):
         """digest.start and review.run get main._notify, so they follow the destination too."""
