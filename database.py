@@ -789,6 +789,50 @@ def get_run(conn, company_id, run_id):
     return out
 
 
+def run_rows(conn, company_id, limit, cutoff=None, before_id=None):
+    """Runs for the run checks (sdk/shiftlens/engine/runwatch.py), newest first, same shape as the
+    local store's run_rows: [{id, created_at, prompt_version, model_version, tools_version, steps}].
+    Only runs created at or before `cutoff`, or stored before run `before_id` (by time, then id).
+    Uses agent_runs_company_time_idx."""
+    where, args = ["company_id = %s"], [int(company_id)]
+    if cutoff is not None:
+        where.append("created_at <= %s")
+        args.append(cutoff)
+    if before_id is not None:
+        where.append("(created_at, id) < (SELECT created_at, id FROM agent_runs WHERE id = %s AND company_id = %s)")
+        args += [int(before_id), int(company_id)]
+    cursor = conn.cursor()
+    cursor.execute(f"""SELECT id, created_at, prompt_version, model_version, tools_version, steps FROM agent_runs
+                       WHERE {' AND '.join(where)} ORDER BY created_at DESC, id DESC LIMIT %s""", (*args, int(limit)))
+    return [{"id": r[0], "created_at": r[1], "prompt_version": r[2], "model_version": r[3], "tools_version": r[4],
+             "steps": r[5] or []} for r in cursor.fetchall()]
+
+
+def count_runs(conn, company_id):
+    cursor = conn.cursor()
+    cursor.execute("SELECT count(*) FROM agent_runs WHERE company_id = %s", (int(company_id),))
+    return cursor.fetchone()[0]
+
+
+class AgentRunStore:
+    """What runwatch.after_run reads, over one open connection. cache_key is fixed so the run
+    watch's per-bot cache survives across requests (a new store object per request)."""
+    cache_key = "postgres"
+
+    def __init__(self, conn, clock=None):
+        from datetime import datetime, timezone
+        self.conn = conn
+        self._now = clock or (lambda: datetime.now(timezone.utc))
+
+    def run_rows(self, bot_id, limit, older_than_hours=None, before_id=None):
+        from datetime import timedelta
+        cutoff = None if older_than_hours is None else self._now() - timedelta(hours=float(older_than_hours))
+        return run_rows(self.conn, bot_id, limit, cutoff=cutoff, before_id=before_id)
+
+    def count_runs(self, bot_id):
+        return count_runs(self.conn, bot_id)
+
+
 def get_webhook_secret(conn, company_id):
     """The plain webhook's signing secret, or None."""
     cursor = conn.cursor()

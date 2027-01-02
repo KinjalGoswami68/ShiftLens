@@ -41,7 +41,7 @@ def _ready(rows):
 
 
 def _baseline(store, bot_id, now):
-    key = (id(store), bot_id)
+    key = (getattr(store, "cache_key", id(store)), bot_id)     # the server makes a new store per request
     st = _cache.get(key)
     if st is not None:
         st["since"] += 1
